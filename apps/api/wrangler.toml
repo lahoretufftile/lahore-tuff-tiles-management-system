@@ -1,0 +1,15 @@
+# Cloudflare Worker configuration — PLACEHOLDERS ONLY.
+# Nothing here has been created or deployed. No account id, database id or
+# bucket name exists yet. Do not add real identifiers or secrets to this file
+# without an explicit decision (see docs/decisions.md).
+
+name = "lahore-tuff-tiles-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# --- Phase 1 (NOT enabled): D1 database binding --------------------------------
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "REPLACE_WITH_DATABASE_NAME"
+# database_id = "REPLACE_WITH_DATABASE_ID"
+# migrations_dir = "../../migrations"
