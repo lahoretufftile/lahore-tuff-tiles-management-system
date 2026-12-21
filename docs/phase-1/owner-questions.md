@@ -9,31 +9,31 @@
 
 ## Already confirmed (recorded, no action needed)
 
-| #   | Confirmed rule                                                                                                                                                                   |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| C-1 | Four locations from day one: Manufacturing Unit 1 (Jalebi Chowk, initially the only operational one), Manufacturing Unit 2, Manufacturing Unit 3, Head Office. No outlet exists. |
-| C-2 | Admin sees all customer balances and transactions across locations.                                                                                                              |
-| C-3 | Operators see a customer's **total** outstanding balance across all locations, but invoice and transaction **detail** only for assigned locations.                               |
-| C-4 | A customer may pay an invoice at a different location. The invoice stays with the selling location; the payment is recorded where the money is received.                         |
-| C-5 | Stock transfers use dispatch → in transit → receive, with shortages, damage and discrepancies recorded and a full audit trail.                                                   |
+| #   | Confirmed rule                                                                                                                                           |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C-1 | Locations are data, not code, and any number of them must be supported. (The **specific** list of locations is _not_ treated as confirmed: see Q-1.)     |
+| C-2 | Admin sees all customer balances and transactions across locations.                                                                                      |
+| C-3 | Operators see a customer's **total** outstanding balance across all locations, but invoice and transaction **detail** only for assigned locations.       |
+| C-4 | A customer may pay an invoice at a different location. The invoice stays with the selling location; the payment is recorded where the money is received. |
+| C-5 | Stock transfers use dispatch → in transit → receive, with shortages, damage and discrepancies recorded and a full audit trail.                           |
 
 These answer Phase 0 open questions 1, 2 and 3.
 
 ## A. Locations
 
-| #   | Question                                                                                                       | Priority | Proposed default                                                                   |
-| --- | -------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------------------------------------------------------------- |
-| Q-1 | Confirm the codes, exact names and addresses: `MU1` Jalebi Chowk, `MU2`, `MU3`, `HO`.                          | Logic    | As proposed in the README.                                                         |
-| Q-2 | What may the Head Office do: hold cash and pay expenses? receive customer payments? hold stock? sell? produce? | Logic    | HO: hold cash, pay expenses and receive payments = yes; stock, sell, produce = no. |
-| Q-3 | Will Units 2 and 3 sell directly to customers, or only produce and transfer to Unit 1?                         | Logic    | All manufacturing units can produce, hold stock and sell.                          |
-| Q-4 | Document-number prefixes: one sequence per location (`MU1-INV-…`) or one company-wide sequence?                | Logic    | Per location, per document type.                                                   |
+| #   | Question                                                                                                                                                                                                                                                        | Priority | Proposed default                                                                                                   |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------ |
+| Q-1 | **Which locations exist at the start?** Candidate A: one Factory and one Outlet/Shop (Phase 0, merged). Candidate B: Manufacturing Units 1-3 plus a Head Office, no outlet (Phase 1 kickoff message only). Please confirm one, with codes, names and addresses. | Logic    | Candidate A until confirmed. See the evidence table in the README.                                                 |
+| Q-2 | For each location (and for an office-type location if one exists): may it hold cash, pay expenses, receive customer payments, hold stock, sell, produce?                                                                                                        | Logic    | Factory: all yes. Outlet: cash, receive payments, stock, sell = yes; produce = no. Office: cash and payments only. |
+| Q-3 | If there is more than one factory: do they sell directly to customers, or only produce and transfer?                                                                                                                                                            | Logic    | Every factory can produce, hold stock and sell.                                                                    |
+| Q-4 | Document-number prefixes: one sequence per location (`A-INV-…`) or one company-wide sequence?                                                                                                                                                                   | Logic    | Per location, per document type.                                                                                   |
 
 ## B. Customers and money
 
 | #    | Question                                                                                                                                                                                       | Priority | Proposed default                                                                                           |
 | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------- |
 | Q-5  | When a customer pays, which invoices does it settle by default: oldest first across **all** locations, the receiving location's invoices first, the Operator's choice, or leave it on account? | Logic    | Oldest first across all locations (FIFO); Admin or an authorised user can allocate manually.               |
-| Q-6  | When the Head Office (or another unit) receives cash for another location's invoice, must the cash be formally handed over and recorded between locations?                                     | Schema   | Not in v1: report "cross-location collections" only. A settlement document can be added later.             |
+| Q-6  | When one location receives cash for another location's invoice, must the cash be formally handed over and recorded between locations?                                                          | Schema   | Not in v1: report "cross-location collections" only. A settlement document can be added later.             |
 | Q-7  | Credit limits: per customer? Hard block or warning? Any limit on how many days an invoice may stay unpaid? Who can override?                                                                   | Logic    | Per-customer limit across all locations; hard block; only Admin raises limits. No overdue-days rule in v1. |
 | Q-8  | Discounts: allowed at all? Per line, per invoice or both? Maximum percentage? Which users?                                                                                                     | Logic    | Disabled. When enabled: per-user maximum, Admin-granted.                                                   |
 | Q-9  | May customers pay in advance (credit on account)? Do you ever refund that credit in cash?                                                                                                      | Schema   | Advances allowed. Cash refund of on-account credit is not in v1 (only refunds on sale returns).            |
@@ -90,3 +90,10 @@ These answer Phase 0 open questions 1, 2 and 3.
 
 Refunding customer credit in cash; returning goods to a supplier (purchase returns); cheque clearing
 states; formal cash settlement between locations; work-in-progress stages; tax lines on invoices.
+
+## F. Added in the correction pass
+
+| #    | Question                                                                                                                                                                                                                                                       | Priority | Proposed default                                                                                          |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------- |
+| Q-38 | Rows created **by a database trigger** (reversal ledger rows, auto cash rows for non-1:1 cases) cannot use Worker-made time-ordered ULIDs. May they use a random 26-character hex id, or must every id be a ULID (which needs a spare-ID pool for every void)? | Schema   | Random hex id for trigger-created reversal rows; ULID everywhere else. Cosmetic: only sort order is lost. |
+| Q-39 | Header-level discounts: v1 supports **line** discounts only (header discount = sum of line discounts). Is a separate whole-invoice discount needed?                                                                                                            | Logic    | No. Add later as a distributed allocation across lines if needed.                                         |

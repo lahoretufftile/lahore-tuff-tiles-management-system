@@ -53,30 +53,30 @@ invoice's location sees the invoice and the fact that it was paid by a payment r
 
 ### Enforcement points (each needs automated tests)
 
-| #    | Point                     | Rule                                                                                                                                                                                                                                             |
-| ---- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| E-1  | Authentication            | Every `/api/*` route except health and login requires a valid session. Failed logins are rate-limited per username and audited.                                                                                                                  |
-| E-2  | Permission check          | Each route declares its required permission key; a missing key is `403` before any query.                                                                                                                                                        |
-| E-3  | Location check on write   | The `location_id` in the request must be in `ctx.locationIds` (unless Admin). The API never trusts a location in the body for scope decisions without this check.                                                                                |
-| E-4  | Location filter on list   | Repository functions for location-owned tables **require** the context and always add `location_id IN (:assigned)` for non-Admins. There is no unscoped list function reachable from an Operator route.                                          |
-| E-5  | Row check on read-by-id   | Fetching a document by id loads it and verifies `location_id` against the context; otherwise respond `404` (not `403`, so existence is not revealed).                                                                                            |
-| E-6  | Aggregates                | The customer-balance function returns **only numbers** (total outstanding, credit, available limit) computed over all locations. It never returns invoice rows. Operators are routed to this function; detail endpoints are separate and scoped. |
-| E-7  | Search and autocomplete   | Customer search returns shared customer fields plus the total balance only. Invoice search is scoped like E-4.                                                                                                                                   |
-| E-8  | Allocation                | Server-side FIFO may settle invoices at locations the Operator cannot see, but the response shows totals only (rule A-6). Manual allocation is restricted to assigned locations.                                                                 |
-| E-9  | Reports and exports       | Reports take the context; any report touching more than the assigned locations needs `reports.view_combined`. Exports need `data.export` (Admin).                                                                                                |
-| E-10 | Self-protection           | Users cannot raise their own permissions, change their own role, assign themselves locations, or deactivate themselves. The last active Admin cannot be deactivated or demoted (trigger).                                                        |
-| E-11 | Authorization test matrix | A generated test matrix runs in CI: every route × {Admin, Operator at MU1, Operator at MU2, deactivated user, no session} × {own location, other location}, asserting allow/deny. A new route without a matrix row fails the build.              |
+| #    | Point                     | Rule                                                                                                                                                                                                                                              |
+| ---- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| E-1  | Authentication            | Every `/api/*` route except health and login requires a valid session. Failed logins are rate-limited per username and audited.                                                                                                                   |
+| E-2  | Permission check          | Each route declares its required permission key; a missing key is `403` before any query.                                                                                                                                                         |
+| E-3  | Location check on write   | The `location_id` in the request must be in `ctx.locationIds` (unless Admin). The API never trusts a location in the body for scope decisions without this check.                                                                                 |
+| E-4  | Location filter on list   | Repository functions for location-owned tables **require** the context and always add `location_id IN (:assigned)` for non-Admins. There is no unscoped list function reachable from an Operator route.                                           |
+| E-5  | Row check on read-by-id   | Fetching a document by id loads it and verifies `location_id` against the context; otherwise respond `404` (not `403`, so existence is not revealed).                                                                                             |
+| E-6  | Aggregates                | The customer-balance function returns **only numbers** (total outstanding, credit, available limit) computed over all locations. It never returns invoice rows. Operators are routed to this function; detail endpoints are separate and scoped.  |
+| E-7  | Search and autocomplete   | Customer search returns shared customer fields plus the total balance only. Invoice search is scoped like E-4.                                                                                                                                    |
+| E-8  | Allocation                | Server-side FIFO may settle invoices at locations the Operator cannot see, but the response shows totals only (rule A-6). Manual allocation is restricted to assigned locations.                                                                  |
+| E-9  | Reports and exports       | Reports take the context; any report touching more than the assigned locations needs `reports.view_combined`. Exports need `data.export` (Admin).                                                                                                 |
+| E-10 | Self-protection           | Users cannot raise their own permissions, change their own role, assign themselves locations, or deactivate themselves. The last active Admin cannot be deactivated or demoted (trigger).                                                         |
+| E-11 | Authorization test matrix | A generated test matrix runs in CI: every route × {Admin, Operator at Location A, Operator at Location B, deactivated user, no session} × {own location, other location}, asserting allow/deny. A new route without a matrix row fails the build. |
 
 ### Defence in depth — enforced by the database regardless of who calls
 
-| Rule                                                               | Mechanism                                              |
-| ------------------------------------------------------------------ | ------------------------------------------------------ |
-| Transactions only at an `operational` location with the capability | `BEFORE INSERT` triggers on document tables            |
-| A payment can only use a cash account of its own location          | composite foreign key `(cash_account_id, location_id)` |
-| Posted records cannot be deleted or edited                         | `BEFORE UPDATE/DELETE` triggers                        |
-| At least one active Admin                                          | trigger on `users`                                     |
-| Stock cannot go negative; invoices/payments cannot be over-settled | `CHECK` constraints                                    |
-| An item can only appear in the right kind of document              | typed composite foreign keys to `items`                |
+| Rule                                                               | Mechanism                                                        |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| Transactions only at an `operational` location with the capability | `BEFORE INSERT` triggers on document tables                      |
+| A payment can only use a cash account of its own location          | composite foreign key `(cash_account_id, location_id)`           |
+| Posted records cannot be deleted or edited                         | `BEFORE UPDATE/DELETE` triggers                                  |
+| At least one active Admin                                          | trigger on `users`                                               |
+| Stock cannot go negative; invoices/payments cannot be over-settled | `CHECK` constraints                                              |
+| An item can only appear in the right kind of document              | foreign keys to the typed subtype (`products` / `raw_materials`) |
 
 ### Sessions and credentials
 
@@ -167,10 +167,13 @@ marked ★. "Default" is the proposed Operator default; the Admin can change it.
 
 1. The user needs the `*.void` permission for that document type (default Admin only) and, for
    location-scoped documents, access to the document's location.
-2. The API checks the dependency rules below, then runs **one batch**: set `status = 'void'` with
-   `voided_at`, `voided_by`, `void_reason`; insert **reversal rows** (negative of the original) for every
-   stock movement and cash transaction with `reverses_*_id`; reverse active allocations; insert the
-   `audit_log` row with before/after.
+2. The Worker runs **one batch**. The dependency rules below are enforced **by triggers on the
+   `status` change inside that batch**, not by a Worker check beforehand (a check beforehand is a race).
+   Ordering is: precondition guard (document is still `posted`), reverse active allocations, then set `status = 'void'` with
+   `voided_at`, `voided_by`, `void_reason`. Triggers insert **reversal rows** (negative of the original)
+   for every stock movement and cash transaction with `reverses_*_id`, and refuse the void if a
+   dependency rule fails (the whole batch rolls back). The batch ends with the `audit_log` row with
+   before/after. The Worker may pre-check the same rules only to produce a friendlier message.
 3. Counters move back through the same triggers. Balances and reports exclude `void` documents but
    still show them in history (greyed, with the reason).
 4. The document **keeps its number**; numbers are never reused.
@@ -201,6 +204,8 @@ A time window (for example "only within 7 days unless Admin") is a setting, not 
 | Reversing something twice                  | `UNIQUE (reverses_movement_id)`, `UNIQUE (reverses_transaction_id)`, and the one-way status change |
 | Same supplier invoice entered twice        | partial unique `(supplier_id, supplier_invoice_no)` among posted purchases                         |
 | Over-settling an invoice or payment        | `CHECK` constraints on the counters + serialised D1 writes                                         |
+| Void racing with a new allocation          | void-dependency trigger evaluated inside the same batch, never a Worker pre-check                  |
+| Repeating a state change (0-row `UPDATE`)  | precondition guard first in the batch (a 0-row update is not an error)                             |
 
 ### Backups and recovery
 

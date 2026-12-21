@@ -4,104 +4,134 @@
 [tables.md](tables.md). Crow's-foot notation: `||` exactly one, `o|` zero or one, `o{` zero or many,
 `|{` one or many.
 
+**How these were produced and checked.** Every relationship line is generated from the foreign-key
+catalogue in [tables.md §12](tables.md#12-foreign-key-catalogue-and-cardinality) (103 relationships) and was
+compared mechanically: the overview contains every catalogue entry exactly once, no relationship that is
+not in the catalogue, and the same optionality and cardinality symbols. Each line is labelled with the
+foreign-key column. Notes on reading them:
+
+- Left symbol = the parent side as seen from the child: `||` for a required foreign key, `|o` for a
+  nullable one (the child may have no parent).
+- `||--|{` marks a line table whose "at least one line" rule is enforced by a **guard**, not structurally.
+  Sales and purchases use `o{` because an `opening_balance` document has no lines.
+- `||--o|` / `|o--o|` mark one-to-one links: a subtype row (`products`, `raw_materials`), the single
+  return-credit payment of a return, a reversal pair, and the `last_movement_id` of a stock balance.
+- A **composite** foreign key `(cash_account_id, location_id)` is shown as the `cash_accounts` edge,
+  labelled "composite with location_id"; the `locations` edge of the same document is drawn separately.
+- Audit-column links to `users` (`created_by`, `updated_by`, `voided_by`, ...) are omitted everywhere; they
+  are listed once in the catalogue notes. `audit_log.entity_id` is a polymorphic reference and has no
+  foreign key.
+
 ## 1. Overview — all 45 tables
 
 ```mermaid
 erDiagram
-    locations ||--o{ user_locations : "staffed by"
-    users ||--o{ user_locations : "assigned to"
-    roles ||--o{ users : "has role"
-    roles ||--o{ role_permissions : grants
-    permissions ||--o{ role_permissions : "granted in"
-    users ||--o{ user_permission_overrides : "has overrides"
-    permissions ||--o{ user_permission_overrides : "overridden in"
-    users ||--o{ sessions : "opens"
-    users ||--o{ audit_log : "acts in"
-    locations |o--o{ business_settings : "scopes"
-    locations |o--o{ document_sequences : "scopes"
-
-    units ||--o{ items : "base unit of"
-    items ||--o| products : "is a"
-    items ||--o| raw_materials : "is a"
-    items ||--o{ item_unit_conversions : "convertible"
-    units ||--o{ item_unit_conversions : "alt unit"
-    product_categories ||--o{ products : "groups"
-    product_categories |o--o{ product_categories : "parent of"
-    products ||--o{ product_prices : "priced by"
-    locations |o--o{ product_prices : "local price"
-
-    locations ||--o{ cash_accounts : "holds"
-
-    suppliers ||--o{ purchases : "supplies"
-    locations ||--o{ purchases : "receives"
-    purchases ||--o{ purchase_items : "has lines"
-    raw_materials ||--o{ purchase_items : "bought as"
-    suppliers ||--o{ supplier_payments : "is paid"
-    locations ||--o{ supplier_payments : "pays out"
-    cash_accounts ||--o{ supplier_payments : "pays from"
-    supplier_payments ||--o{ supplier_payment_allocations : "settles"
-    purchases ||--o{ supplier_payment_allocations : "settled by"
-
-    products ||--o{ recipes : "made by"
-    recipes ||--|{ recipe_items : "needs"
-    raw_materials ||--o{ recipe_items : "ingredient"
-    recipes ||--o{ production_batches : "followed by"
-    locations ||--o{ production_batches : "produces"
-    products ||--o{ production_batches : "output"
-    production_batches ||--|{ production_material_usage : "consumes"
-    raw_materials ||--o{ production_material_usage : "used"
-
-    customers |o--o{ sales : "buys"
-    locations ||--o{ sales : "sells"
-    sales ||--|{ sale_items : "has lines"
-    products ||--o{ sale_items : "sold as"
-    customers |o--o{ customer_payments : "pays"
-    locations ||--o{ customer_payments : "receives money"
-    cash_accounts |o--o{ customer_payments : "banked into"
-    customer_payments ||--o{ payment_allocations : "allocated"
-    sales ||--o{ payment_allocations : "settled by"
-    sales ||--o{ sale_returns : "returned in"
-    locations ||--o{ sale_returns : "takes back"
-    sale_returns ||--|{ sale_return_items : "has lines"
-    sale_items ||--o{ sale_return_items : "returned from"
-    sale_returns |o--o| customer_payments : "return credit"
-
-    locations ||--o{ stock_adjustments : "adjusts"
-    stock_adjustments ||--|{ stock_adjustment_items : "has lines"
-    locations ||--o{ stock_transfers : "sends (from)"
-    locations ||--o{ stock_transfers : "receives (to)"
-    stock_transfers ||--|{ stock_transfer_items : "has lines"
-
-    expense_categories ||--o{ expenses : "classifies"
-    expense_categories |o--o{ expense_categories : "parent of"
-    locations ||--o{ expenses : "incurs"
-    cash_accounts ||--o{ expenses : "paid from"
-
-    locations ||--o{ stock_movements : "owns"
-    items ||--o{ stock_movements : "moves"
-    stock_movements |o--o| stock_movements : "reversed by"
-    sale_items ||--o{ stock_movements : "issues"
-    sale_return_items ||--o{ stock_movements : "restocks"
-    purchase_items ||--o{ stock_movements : "receives"
-    production_batches ||--o{ stock_movements : "outputs"
-    production_material_usage ||--o{ stock_movements : "consumes"
-    stock_transfer_items ||--o{ stock_movements : "moves"
-    stock_adjustment_items ||--o{ stock_movements : "adjusts"
-    stock_movements ||--o{ stock_balances : "applied to"
-    locations ||--o{ stock_balances : "holds"
-    items ||--o{ stock_balances : "counted"
-
-    cash_accounts ||--o{ cash_transactions : "ledger"
-    locations ||--o{ cash_transactions : "owns"
-    customer_payments |o--o{ cash_transactions : "receipt"
-    supplier_payments |o--o{ cash_transactions : "payout"
-    expenses |o--o{ cash_transactions : "spend"
-    sale_returns |o--o{ cash_transactions : "refund"
-    cash_transactions |o--o| cash_transactions : "reversed by"
+    roles ||--o{ users : "role_id"
+    roles ||--o{ role_permissions : "role_id"
+    permissions ||--o{ role_permissions : "permission_key"
+    users ||--o{ user_locations : "user_id"
+    locations ||--o{ user_locations : "location_id"
+    users ||--o{ user_permission_overrides : "user_id"
+    permissions ||--o{ user_permission_overrides : "permission_key"
+    locations |o--o{ user_permission_overrides : "location_id"
+    users ||--o{ sessions : "user_id"
+    users |o--o{ audit_log : "actor_user_id"
+    sessions |o--o{ audit_log : "session_id"
+    locations |o--o{ audit_log : "location_id"
+    locations |o--o{ business_settings : "location_id"
+    locations |o--o{ document_sequences : "location_id"
+    units ||--o{ items : "base_unit_id"
+    items ||--o| products : "item_id (typed)"
+    items ||--o| raw_materials : "item_id (typed)"
+    items ||--o{ item_unit_conversions : "item_id"
+    units ||--o{ item_unit_conversions : "unit_id"
+    product_categories |o--o{ product_categories : "parent_id"
+    product_categories ||--o{ products : "category_id"
+    products ||--o{ product_prices : "item_id"
+    locations |o--o{ product_prices : "location_id"
+    units ||--o{ product_prices : "unit_id"
+    locations ||--o{ cash_accounts : "location_id"
+    suppliers ||--o{ purchases : "supplier_id"
+    locations ||--o{ purchases : "location_id"
+    purchases |o--o{ purchases : "replaces_id"
+    purchases ||--o{ purchase_items : "purchase_id"
+    raw_materials ||--o{ purchase_items : "item_id"
+    units ||--o{ purchase_items : "entered_unit_id"
+    suppliers ||--o{ supplier_payments : "supplier_id"
+    locations ||--o{ supplier_payments : "location_id"
+    cash_accounts ||--o{ supplier_payments : "cash_account_id (composite with location_id)"
+    supplier_payments |o--o{ supplier_payments : "replaces_id"
+    supplier_payments ||--o{ supplier_payment_allocations : "supplier_payment_id"
+    purchases ||--o{ supplier_payment_allocations : "purchase_id"
+    products ||--o{ recipes : "product_id"
+    recipes ||--|{ recipe_items : "recipe_id"
+    raw_materials ||--o{ recipe_items : "raw_material_id"
+    recipes ||--o{ production_batches : "recipe_id"
+    locations ||--o{ production_batches : "location_id"
+    products ||--o{ production_batches : "product_id"
+    units ||--o{ production_batches : "good_entered_unit_id"
+    production_batches |o--o{ production_batches : "replaces_id"
+    production_batches ||--|{ production_material_usage : "batch_id"
+    raw_materials ||--o{ production_material_usage : "raw_material_id"
+    customers |o--o{ sales : "customer_id"
+    locations ||--o{ sales : "location_id"
+    sales |o--o{ sales : "replaces_id"
+    sales ||--o{ sale_items : "sale_id"
+    products ||--o{ sale_items : "item_id"
+    units ||--o{ sale_items : "entered_unit_id"
+    customers |o--o{ customer_payments : "customer_id"
+    locations ||--o{ customer_payments : "location_id"
+    cash_accounts |o--o{ customer_payments : "cash_account_id (composite with location_id)"
+    sale_returns |o--o| customer_payments : "sale_return_id"
+    customer_payments |o--o{ customer_payments : "replaces_id"
+    customer_payments ||--o{ payment_allocations : "customer_payment_id"
+    sales ||--o{ payment_allocations : "sale_id"
+    sales ||--o{ sale_returns : "sale_id"
+    customers |o--o{ sale_returns : "customer_id"
+    locations ||--o{ sale_returns : "location_id"
+    cash_accounts |o--o{ sale_returns : "refund_cash_account_id (composite with location_id)"
+    sale_returns |o--o{ sale_returns : "replaces_id"
+    sale_returns ||--|{ sale_return_items : "sale_return_id"
+    sale_items ||--o{ sale_return_items : "sale_item_id"
+    products ||--o{ sale_return_items : "item_id"
+    units ||--o{ sale_return_items : "entered_unit_id"
+    locations ||--o{ stock_adjustments : "location_id"
+    stock_adjustments |o--o{ stock_adjustments : "replaces_id"
+    stock_adjustments ||--|{ stock_adjustment_items : "stock_adjustment_id"
+    items ||--o{ stock_adjustment_items : "item_id"
+    locations ||--o{ stock_transfers : "from_location_id"
+    locations ||--o{ stock_transfers : "to_location_id"
+    stock_transfers ||--|{ stock_transfer_items : "stock_transfer_id"
+    items ||--o{ stock_transfer_items : "item_id"
+    units ||--o{ stock_transfer_items : "entered_unit_id"
+    expense_categories |o--o{ expense_categories : "parent_id"
+    expense_categories ||--o{ expenses : "category_id"
+    locations ||--o{ expenses : "location_id"
+    cash_accounts ||--o{ expenses : "cash_account_id (composite with location_id)"
+    expenses |o--o{ expenses : "replaces_id"
+    locations ||--o{ stock_movements : "location_id"
+    items ||--o{ stock_movements : "item_id"
+    sale_items |o--o{ stock_movements : "sale_item_id"
+    sale_return_items |o--o{ stock_movements : "sale_return_item_id"
+    purchase_items |o--o{ stock_movements : "purchase_item_id"
+    production_batches |o--o{ stock_movements : "production_batch_id"
+    production_material_usage |o--o{ stock_movements : "production_material_usage_id"
+    stock_transfer_items |o--o{ stock_movements : "stock_transfer_item_id"
+    stock_adjustment_items |o--o{ stock_movements : "stock_adjustment_item_id"
+    stock_movements |o--o| stock_movements : "reverses_movement_id"
+    locations ||--o{ stock_balances : "location_id"
+    items ||--o{ stock_balances : "item_id"
+    stock_movements ||--o| stock_balances : "last_movement_id"
+    locations ||--o{ cash_transactions : "location_id"
+    cash_accounts ||--o{ cash_transactions : "cash_account_id (composite with location_id)"
+    customer_payments |o--o{ cash_transactions : "customer_payment_id"
+    supplier_payments |o--o{ cash_transactions : "supplier_payment_id"
+    expenses |o--o{ cash_transactions : "expense_id"
+    sale_returns |o--o{ cash_transactions : "sale_return_id"
+    cash_transactions |o--o| cash_transactions : "reverses_transaction_id"
 ```
 
-`batch_guard` is a technical table with no relationships. Every table also references `users` through
-`created_by` (and `updated_by` where mutable); those links are omitted to keep the diagram readable.
+`batch_guard` is a technical table with no relationships (it is the 45th table, so the diagram shows 44).
 
 ## 2. Sales, payments and cross-location settlement
 
@@ -110,17 +140,28 @@ are joined only through `payment_allocations`, so they may be different location
 
 ```mermaid
 erDiagram
-    locations ||--o{ sales : "selling location"
-    locations ||--o{ customer_payments : "receiving location"
-    customers |o--o{ sales : "buys"
-    customers |o--o{ customer_payments : "pays"
-    sales ||--|{ sale_items : "has lines"
-    sales ||--o{ payment_allocations : "settled by"
-    customer_payments ||--o{ payment_allocations : "allocated to"
-    sales ||--o{ sale_returns : "returned in"
-    sale_returns |o--o| customer_payments : "return credit"
-    customer_payments |o--o{ cash_transactions : "cash in"
-    cash_accounts ||--o{ cash_transactions : "ledger"
+    locations ||--o{ cash_accounts : "location_id"
+    customers |o--o{ sales : "customer_id"
+    locations ||--o{ sales : "location_id"
+    sales |o--o{ sales : "replaces_id"
+    sales ||--o{ sale_items : "sale_id"
+    customers |o--o{ customer_payments : "customer_id"
+    locations ||--o{ customer_payments : "location_id"
+    cash_accounts |o--o{ customer_payments : "cash_account_id (composite with location_id)"
+    sale_returns |o--o| customer_payments : "sale_return_id"
+    customer_payments |o--o{ customer_payments : "replaces_id"
+    customer_payments ||--o{ payment_allocations : "customer_payment_id"
+    sales ||--o{ payment_allocations : "sale_id"
+    sales ||--o{ sale_returns : "sale_id"
+    customers |o--o{ sale_returns : "customer_id"
+    locations ||--o{ sale_returns : "location_id"
+    cash_accounts |o--o{ sale_returns : "refund_cash_account_id (composite with location_id)"
+    sale_returns |o--o{ sale_returns : "replaces_id"
+    locations ||--o{ cash_transactions : "location_id"
+    cash_accounts ||--o{ cash_transactions : "cash_account_id (composite with location_id)"
+    customer_payments |o--o{ cash_transactions : "customer_payment_id"
+    sale_returns |o--o{ cash_transactions : "sale_return_id"
+    cash_transactions |o--o| cash_transactions : "reverses_transaction_id"
 
     sales {
         text id PK
@@ -165,17 +206,28 @@ Every stock change is a row in `stock_movements` that points at exactly one docu
 
 ```mermaid
 erDiagram
-    items ||--o{ stock_movements : "moves"
-    locations ||--o{ stock_movements : "owns"
-    stock_movements ||--o{ stock_balances : "applied to"
-    stock_transfers ||--|{ stock_transfer_items : "has lines"
-    stock_transfer_items ||--o{ stock_movements : "dispatch and receipt"
-    sale_items ||--o{ stock_movements : "issue"
-    purchase_items ||--o{ stock_movements : "receipt"
-    production_batches ||--o{ stock_movements : "output"
-    production_material_usage ||--o{ stock_movements : "consume and waste"
-    stock_adjustment_items ||--o{ stock_movements : "adjust"
-    sale_return_items ||--o{ stock_movements : "restock"
+    locations ||--o{ production_batches : "location_id"
+    production_batches |o--o{ production_batches : "replaces_id"
+    production_batches ||--|{ production_material_usage : "batch_id"
+    sale_items ||--o{ sale_return_items : "sale_item_id"
+    items ||--o{ stock_adjustment_items : "item_id"
+    locations ||--o{ stock_transfers : "from_location_id"
+    locations ||--o{ stock_transfers : "to_location_id"
+    stock_transfers ||--|{ stock_transfer_items : "stock_transfer_id"
+    items ||--o{ stock_transfer_items : "item_id"
+    locations ||--o{ stock_movements : "location_id"
+    items ||--o{ stock_movements : "item_id"
+    sale_items |o--o{ stock_movements : "sale_item_id"
+    sale_return_items |o--o{ stock_movements : "sale_return_item_id"
+    purchase_items |o--o{ stock_movements : "purchase_item_id"
+    production_batches |o--o{ stock_movements : "production_batch_id"
+    production_material_usage |o--o{ stock_movements : "production_material_usage_id"
+    stock_transfer_items |o--o{ stock_movements : "stock_transfer_item_id"
+    stock_adjustment_items |o--o{ stock_movements : "stock_adjustment_item_id"
+    stock_movements |o--o| stock_movements : "reverses_movement_id"
+    locations ||--o{ stock_balances : "location_id"
+    items ||--o{ stock_balances : "item_id"
+    stock_movements ||--o| stock_balances : "last_movement_id"
 
     stock_movements {
         text id PK
@@ -215,35 +267,48 @@ erDiagram
 
 ```mermaid
 erDiagram
-    suppliers ||--o{ purchases : supplies
-    purchases ||--o{ purchase_items : "has lines"
-    raw_materials ||--o{ purchase_items : "bought as"
-    suppliers ||--o{ supplier_payments : "is paid"
-    supplier_payments ||--o{ supplier_payment_allocations : settles
-    purchases ||--o{ supplier_payment_allocations : "settled by"
-    products ||--o{ recipes : "made by"
-    recipes ||--|{ recipe_items : needs
-    raw_materials ||--o{ recipe_items : ingredient
-    recipes ||--o{ production_batches : "followed by"
-    production_batches ||--|{ production_material_usage : consumes
-    raw_materials ||--o{ production_material_usage : used
-    production_batches ||--o{ stock_movements : "good output"
-    production_material_usage ||--o{ stock_movements : "consume and waste"
-    purchase_items ||--o{ stock_movements : receipt
+    locations ||--o{ cash_accounts : "location_id"
+    suppliers ||--o{ purchases : "supplier_id"
+    locations ||--o{ purchases : "location_id"
+    purchases |o--o{ purchases : "replaces_id"
+    purchases ||--o{ purchase_items : "purchase_id"
+    raw_materials ||--o{ purchase_items : "item_id"
+    suppliers ||--o{ supplier_payments : "supplier_id"
+    locations ||--o{ supplier_payments : "location_id"
+    cash_accounts ||--o{ supplier_payments : "cash_account_id (composite with location_id)"
+    supplier_payments |o--o{ supplier_payments : "replaces_id"
+    supplier_payments ||--o{ supplier_payment_allocations : "supplier_payment_id"
+    purchases ||--o{ supplier_payment_allocations : "purchase_id"
+    products ||--o{ recipes : "product_id"
+    recipes ||--|{ recipe_items : "recipe_id"
+    raw_materials ||--o{ recipe_items : "raw_material_id"
+    recipes ||--o{ production_batches : "recipe_id"
+    locations ||--o{ production_batches : "location_id"
+    products ||--o{ production_batches : "product_id"
+    production_batches |o--o{ production_batches : "replaces_id"
+    production_batches ||--|{ production_material_usage : "batch_id"
+    raw_materials ||--o{ production_material_usage : "raw_material_id"
+    locations ||--o{ stock_movements : "location_id"
+    purchase_items |o--o{ stock_movements : "purchase_item_id"
+    production_batches |o--o{ stock_movements : "production_batch_id"
+    production_material_usage |o--o{ stock_movements : "production_material_usage_id"
+    stock_movements |o--o| stock_movements : "reverses_movement_id"
 ```
 
 ## 5. Access model
 
 ```mermaid
 erDiagram
-    roles ||--o{ users : "has role"
-    roles ||--o{ role_permissions : grants
-    permissions ||--o{ role_permissions : "granted in"
-    users ||--o{ user_permission_overrides : "has overrides"
-    permissions ||--o{ user_permission_overrides : "overridden in"
-    users ||--o{ user_locations : "assigned to"
-    locations ||--o{ user_locations : "staffed by"
-    locations |o--o{ user_permission_overrides : "optional scope"
-    users ||--o{ sessions : opens
-    users ||--o{ audit_log : "acts in"
+    roles ||--o{ users : "role_id"
+    roles ||--o{ role_permissions : "role_id"
+    permissions ||--o{ role_permissions : "permission_key"
+    users ||--o{ user_locations : "user_id"
+    locations ||--o{ user_locations : "location_id"
+    users ||--o{ user_permission_overrides : "user_id"
+    permissions ||--o{ user_permission_overrides : "permission_key"
+    locations |o--o{ user_permission_overrides : "location_id"
+    users ||--o{ sessions : "user_id"
+    users |o--o{ audit_log : "actor_user_id"
+    sessions |o--o{ audit_log : "session_id"
+    locations |o--o{ audit_log : "location_id"
 ```

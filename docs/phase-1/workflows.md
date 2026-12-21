@@ -16,37 +16,132 @@ not a migration and will be rewritten and tested in the implementation phase.
 | `ALTER TABLE` is limited (cannot add or drop `CHECK`/`FOREIGN KEY` on an existing table without rebuilding it).                                                            | Constraints must be right in the first migration; later changes mean a table rebuild.                     |
 | Free plan: 500 MB per database, 7-day Time Travel (point-in-time restore); paid: 10 GB, 30 days.                                                                           | Current data volume fits easily; backups beyond 7 days need an export routine.                            |
 
+### Principle: the database decides, the Worker only advises
+
+A check made **after** `db.batch()` returns cannot undo anything: the batch has already committed.
+Reading an affected-row count afterwards is therefore never a safeguard, and this design does not
+rely on one. Likewise a check made **before** the batch (a Worker read followed by a write) is a race:
+another request can commit in between.
+
+So the rule is:
+
+- **Every business invariant is enforced by SQL inside the batch.** If it is violated, a statement
+  raises an error, D1 rolls back **every** statement of the batch, and nothing is posted.
+- **Worker-side validation is advisory.** It exists to give fast, friendly errors and to build the
+  batch. If it is wrong, skipped or raced, the database still refuses the bad posting.
+- **A zero-row `UPDATE` or `INSERT ... SELECT` is not an error in SQLite or D1.** Any statement whose
+  success matters must be followed by a guard that fails when it did not happen (see "Guards").
+
+### Enforcement mechanisms, strongest first
+
+| #   | Mechanism                         | Used for                                                                                                                                                   |
+| --- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `CHECK`, `NOT NULL`, `UNIQUE`, FK | Non-negative stock, `paid + credited <= total`, `0 <= unallocated <= amount`, idempotency keys, one allocation per payment/invoice pair, typed item links  |
+| 2   | Triggers (table-level)            | Stock balance upkeep, paid/unallocated counters, immutability of posted rows, void-dependency rules, status state machine, ledger-row consistency          |
+| 3   | **Precondition guards**           | Placed **before** the statements they protect: "document is still in the expected status", "idempotent replay", "no active allocations". Abort early.      |
+| 4   | **Postcondition guards**          | Placed **after** the rows they inspect exist: credit limit, walk-in paid in full, header total = line sum, lines present, ledger magnitude = document      |
+| 5   | Auto-ledger triggers              | 1:1 cases where the ledger row is a pure function of its source (a sale line creates its `sale_issue` movement; a payment creates its `cash_transactions`) |
+| 6   | Reconciliation queries            | Detect drift from anything above (bugs, manual SQL). They report; they do not prevent.                                                                     |
+
+### Guards: how a rule aborts the whole batch
+
+`batch_guard` has one trigger **per label**, each with a **literal** message:
+
+```sql
+-- illustrative sketch
+CREATE TABLE batch_guard (label TEXT NOT NULL);
+
+CREATE TRIGGER batch_guard_credit_limit_exceeded
+BEFORE INSERT ON batch_guard WHEN NEW.label = 'credit_limit_exceeded'
+BEGIN SELECT RAISE(ABORT, 'credit_limit_exceeded'); END;
+-- ...one trigger per label...
+```
+
+A guard statement inserts a row only when the rule is **violated**:
+
+```sql
+-- illustrative sketch (postcondition guard, placed after the sale lines exist)
+INSERT INTO batch_guard (label)
+SELECT 'credit_limit_exceeded'
+WHERE (SELECT outstanding + this_sale > limit ...) ;
+```
+
+One trigger per literal label is used because `RAISE(ABORT, <expression>)` is accepted by newer SQLite
+builds but is not guaranteed on D1's build. Rows are never stored in `batch_guard` (the trigger aborts
+the insert), so the table stays empty.
+
+For `UPDATE ... WHERE status = <expected>` the guard must come **first**, because a zero-row update
+would otherwise silently succeed and the following ledger inserts would run anyway:
+
+```sql
+-- illustrative sketch (precondition guard)
+INSERT INTO batch_guard (label)
+SELECT 'bad_state' WHERE NOT EXISTS (SELECT 1 FROM stock_transfers WHERE id = ? AND status = 'draft');
+UPDATE stock_transfers SET status = 'dispatched' WHERE id = ? AND status = 'draft';
+-- ...ledger inserts...
+```
+
+An alternative placement is a guard **immediately after** the `UPDATE` using `changes()`
+(`WHERE changes() = 0`). It is only valid when nothing runs between the two statements, so the
+precondition form is preferred. Both are shown working in [atomicity-demonstration.md](atomicity-demonstration.md).
+
 ### The pattern every posting follows
 
-1. **Worker, before the batch (read-only):** authenticate, resolve the access context, validate input,
-   compute totals with the shared integer functions, generate ULIDs (including a **spare-ID pool** for
-   rows SQL will create, because SQLite cannot generate ULIDs), take one `now` timestamp, and take the
-   browser's `idempotency_key`.
-2. **Batch statement 1 — allocate the document number** (`UPDATE document_sequences SET next_number = next_number + 1 ...`).
-3. **Insert the header** using that number. A repeated `idempotency_key` hits the `UNIQUE` index and the
-   **whole batch rolls back, including the number bump** — so retries and double-clicks neither duplicate
-   a document nor leave a gap. The Worker then loads the existing document by key and returns it.
-4. **Insert lines** from the JSON parameter.
-5. **Insert ledger rows** (stock movements, cash transactions) with `INSERT ... SELECT` from the stored
-   lines, so the ledger always matches the document exactly. Triggers update `stock_balances` and the
-   paid/unallocated counters. `CHECK` constraints reject anything impossible (negative stock,
-   over-allocation).
-6. **Guard statements** for rules a plain constraint cannot express (credit limit, walk-in paid in full,
-   header total equals line sum, status is still what we expected):
+1. **Worker, before the batch (read-only, advisory):** authenticate, resolve the access context,
+   validate input, compute totals with the shared integer functions, generate ULIDs (including a
+   **spare-ID pool** for rows SQL will create, because SQLite cannot generate ULIDs), take one `now`
+   timestamp and the browser's `idempotency_key`.
+2. **Precondition guards** where the action changes an existing row (expected status, no active
+   dependents).
+3. **Allocate the document number** (`UPDATE document_sequences SET next_number = next_number + 1 ...`).
+4. **Insert the header.** A repeated `idempotency_key` hits the `UNIQUE` index and the **whole batch
+   rolls back, including the number bump**, so retries and double-clicks neither duplicate a document
+   nor leave a gap. The Worker then loads the existing document by key and returns it.
+5. **Insert lines** from one JSON parameter (`json_each`).
+6. **Ledger rows.** Where the row is a pure function of its source, a trigger creates it (the ledger
+   cannot disagree with the document). Elsewhere `INSERT ... SELECT` from the stored lines is used and
+   a postcondition guard checks the totals. Triggers update `stock_balances` and the paid/unallocated
+   counters; `CHECK` constraints reject negative stock and over-allocation.
+7. **Postcondition guards** for what a constraint cannot express: credit limit, walk-in paid in full,
+   header total equals line sum, at least one line, ledger magnitude equals document.
+8. **`audit_log` row** in the same batch.
+9. The Worker maps the error label to a message (`insufficient_stock`, `credit_limit_exceeded`,
+   `duplicate_document`, ...). Because the error came from a rolled-back batch, the Worker knows
+   nothing was posted and can safely show the message or retry with the same idempotency key.
 
-   ```sql
-   -- illustrative sketch
-   INSERT INTO batch_guard (label)
-   SELECT 'credit_limit_exceeded'
-   WHERE <the rule is violated>;
-   ```
+### Why this prevents partial posting
 
-   The trigger on `batch_guard` raises an error carrying the label, which rolls the whole batch back.
-   Guards run **last**, after the rows they inspect exist.
+| Failure                                   | What fires (inside the batch)                     | Result                    |
+| ----------------------------------------- | ------------------------------------------------- | ------------------------- |
+| Oversell                                  | `CHECK (quantity_milli >= 0)` on `stock_balances` | Nothing posted            |
+| Double-click / retry                      | `UNIQUE (idempotency_key)`                        | Nothing posted, no gap    |
+| Credit limit exceeded                     | Postcondition guard                               | Nothing posted            |
+| Over-allocation of a payment              | `CHECK (unallocated_paisa BETWEEN 0 AND amount)`  | Nothing posted            |
+| Invoice over-settled by two payments      | `CHECK (paid + credited <= total)`                | Nothing posted            |
+| Void while allocations are active         | Void-dependency trigger                           | Nothing posted            |
+| Edit / delete of a posted row             | Immutability trigger                              | Nothing posted            |
+| Stale state (action repeated or raced)    | Precondition guard                                | Nothing posted            |
+| Spare-ID pool too short                   | `NOT NULL` on the new row's `id`                  | Nothing posted            |
+| Code writes `stock_balances` directly     | Balance-write trigger (must match a ledger row)   | Nothing posted            |
+| Two Operators sell the last unit together | D1 serialises writes; the second hits the `CHECK` | One sale, one clean error |
 
-7. **Insert the `audit_log` row** in the same batch. No business change exists without its audit row.
-8. The Worker maps the error label to a clear message (`insufficient_stock`, `credit_limit_exceeded`,
-   `duplicate_document`, ...).
+Every row of this table was run against a scratch SQLite emulation of D1 batch semantics; see
+[atomicity-demonstration.md](atomicity-demonstration.md).
+
+### Honest limitations
+
+- The database cannot force a client to use a batch. A caller using single statements could leave a
+  document without its ledger rows. Mitigations: auto-ledger triggers for 1:1 cases, postcondition
+  guards, the Worker being the only writer (no direct database access is given to anyone), and
+  reconciliation queries (stock balance = sum of movements; invoice paid = sum of active allocations;
+  payment unallocated = amount - allocations; cash row = payment).
+- "This row must also exist" cannot be a plain constraint in SQLite. It is either created by a trigger
+  (so it cannot be forgotten) or checked by a postcondition guard in the same batch.
+- Trigger-generated rows (for example voids creating reversal movements) cannot use time-ordered
+  ULIDs; they use a random 26-character hex id. This is a deviation from the ULID convention
+  (see owner-questions).
+- D1 behaviour was **not** executed against real D1 in this phase (no Cloudflare resource may be
+  created). The prototype used SQLite, and must be re-run on a local D1 emulator during implementation.
 
 D1 serialises writes, so two Operators posting at the same moment run one after the other; the second
 sees the first's committed stock, credit and numbers. The design relies on this plus the constraints,
@@ -213,31 +308,30 @@ new invoice that references the old one in `replaces_id`.
 
 ## 5. Cross-location payment workflow
 
-**Example.** Customer _A_ has invoice `MU1-INV-000123` for **Rs 100,000** issued at Manufacturing Unit 1
-(MU1). A week later _A_ pays **Rs 40,000 cash** at the Head Office (HO).
+**Example.** Customer _A_ has invoice `A-INV-000123` for **Rs 100,000** issued at Location A. A week later _A_ pays **Rs 40,000 cash** at the Location B.
 
-| Step | Who         | What is recorded                                                                                                                                                                                                                                                                                                     |
-| ---- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | HO Operator | Opens the customer. Sees **total outstanding Rs 100,000** (all locations) but **not** the MU1 invoice lines, because HO is the only assigned location.                                                                                                                                                               |
-| 2    | HO Operator | Records a payment: amount Rs 40,000, cash account = HO cash. One batch inserts `customer_payments` (location **HO**), runs the in-batch FIFO allocation, inserts `payment_allocations` (Rs 40,000 to `MU1-INV-000123`, mode `auto_fifo`), and inserts `cash_transactions` (HO cash **+40,000**, `customer_receipt`). |
-| 3    | Triggers    | `MU1-INV-000123.paid_paisa` = 40,000 (outstanding 60,000). `customer_payments.unallocated_paisa` = 0.                                                                                                                                                                                                                |
-| 4    | System      | `audit_log`: `customer_payment.post`, location HO, actor, summary, plus the allocation details.                                                                                                                                                                                                                      |
+| Step | Who                 | What is recorded                                                                                                                                                                                                                                                                                                                           |
+| ---- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1    | Location B Operator | Opens the customer. Sees **total outstanding Rs 100,000** (all locations) but **not** the Location A invoice lines, because Location B is the only assigned location.                                                                                                                                                                      |
+| 2    | Location B Operator | Records a payment: amount Rs 40,000, cash account = Location B cash. One batch inserts `customer_payments` (location **Location B**), runs the in-batch FIFO allocation, inserts `payment_allocations` (Rs 40,000 to `A-INV-000123`, mode `auto_fifo`), and inserts `cash_transactions` (Location B cash **+40,000**, `customer_receipt`). |
+| 3    | Triggers            | `A-INV-000123.paid_paisa` = 40,000 (outstanding 60,000). `customer_payments.unallocated_paisa` = 0.                                                                                                                                                                                                                                        |
+| 4    | System              | `audit_log`: `customer_payment.post`, location Location B, actor, summary, plus the allocation details.                                                                                                                                                                                                                                    |
 
 **Result**
 
-| View                              | Shows                                                                                                |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Invoice `MU1-INV-000123`          | Location MU1, total 100,000, paid 40,000 (by payment `HO-RCT-…`, received at HO), outstanding 60,000 |
-| HO cash account                   | +40,000                                                                                              |
-| MU1 receivables                   | reduced by 40,000                                                                                    |
-| MU1 revenue                       | unchanged (100,000)                                                                                  |
-| Customer total balance (everyone) | 60,000                                                                                               |
-| Cross-location collections report | HO holds Rs 40,000 that settles an MU1 invoice                                                       |
+| View                              | Shows                                                                                                              |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Invoice `A-INV-000123`            | Location Location A, total 100,000, paid 40,000 (by payment `B-RCT-…`, received at Location B), outstanding 60,000 |
+| Location B cash account           | +40,000                                                                                                            |
+| Location A receivables            | reduced by 40,000                                                                                                  |
+| Location A revenue                | unchanged (100,000)                                                                                                |
+| Customer total balance (everyone) | 60,000                                                                                                             |
+| Cross-location collections report | Location B holds Rs 40,000 that settles an Location A invoice                                                      |
 
 If the payment was a mistake, an authorised user **voids the payment** with a reason: the allocation is
-reversed, a negative `cash_transactions` reversal row is written, and MU1's invoice is outstanding again at 100,000.
+reversed, a negative `cash_transactions` reversal row is written, and Location A's invoice is outstanding again at 100,000.
 
-**What the design does not decide** (needs the owner): whether HO later hands the Rs 40,000 to MU1 (an
+**What the design does not decide** (needs the owner): whether Location B later hands the Rs 40,000 to Location A (an
 inter-location cash settlement), and how that should appear in each location's cash report. See
 [owner-questions.md](owner-questions.md).
 
@@ -269,9 +363,12 @@ Rules:
 
 - **Traceable:** every movement row points at its `stock_transfer_item`; the transfer records who requested, dispatched and received it and when.
 - **Auditable:** each step writes an `audit_log` row in the same batch.
-- **Atomic and race-safe:** each step changes `status` only `WHERE status = <expected>` and inserts
-  movements protected by the `(stock_transfer_item_id, movement_type)` unique index, so a double-click or
-  two people acting at once cannot dispatch or receive twice.
+- **Atomic and race-safe:** each step starts with a **precondition guard** (the transfer is still in the
+  expected status), then moves the status with a trigger-enforced state machine, then inserts the
+  movements, which are protected by the `(stock_transfer_item_id, movement_type)` unique index. A
+  double-click or two people acting at once therefore fail inside the batch: a zero-row
+  `UPDATE ... WHERE status = <expected>` alone would **not** fail, which is why the guard is mandatory
+  (shown in the prototype as the "naive" versus "guarded" dispatch).
 - **Conservation:** stock is never created or lost silently. A shortage or damage is a recorded ledger row.
   What happens to damaged goods that physically arrived (written off vs kept as damaged stock) is an
   open owner decision; the proposal writes them off.

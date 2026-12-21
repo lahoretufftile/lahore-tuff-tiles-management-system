@@ -9,29 +9,39 @@ This folder is the proposed relational design for Lahore Tuff Tiles, targeting *
 
 ## Reading order
 
-| #   | Document                                                   | Deliverables covered (from the Phase 1 brief)                     |
-| --- | ---------------------------------------------------------- | ----------------------------------------------------------------- |
-| 1   | This file                                                  | Summary, principles, key decisions                                |
-| 2   | [owner-questions.md](owner-questions.md)                   | 15 — decisions only the owner can make                            |
-| 3   | [tables.md](tables.md)                                     | 1, 2, 3, 5 — inventory, columns, keys, indexes                    |
-| 4   | [er-diagram.md](er-diagram.md)                             | 4 — relationships and cardinality (Mermaid)                       |
-| 5   | [workflows.md](workflows.md)                               | 6, 7, 8, 9, 10 — movement, production, sales, payments, transfers |
-| 6   | [access-and-audit.md](access-and-audit.md)                 | 11, 12 — permissions enforcement, audit, reversal                 |
-| 7   | [migration-plan-and-risks.md](migration-plan-and-risks.md) | 13, 14 — migration order, integrity/security risks                |
+| #   | Document                                                   | Deliverables covered (from the Phase 1 brief)                         |
+| --- | ---------------------------------------------------------- | --------------------------------------------------------------------- |
+| 1   | This file                                                  | Summary, principles, key decisions                                    |
+| 2   | [owner-questions.md](owner-questions.md)                   | 15 — decisions only the owner can make                                |
+| 3   | [tables.md](tables.md)                                     | 1, 2, 3, 5 — inventory, columns, keys, indexes                        |
+| 4   | [er-diagram.md](er-diagram.md)                             | 4 — relationships and cardinality (Mermaid)                           |
+| 5   | [workflows.md](workflows.md)                               | 6, 7, 8, 9, 10 — movement, production, sales, payments, transfers     |
+| 6   | [access-and-audit.md](access-and-audit.md)                 | 11, 12 — permissions enforcement, audit, reversal                     |
+| 7   | [migration-plan-and-risks.md](migration-plan-and-risks.md) | 13, 14 — migration order, integrity/security risks                    |
+| 8   | [atomicity-demonstration.md](atomicity-demonstration.md)   | Evidence that failures roll the whole batch back (prototype)          |
+| 9   | [integrity-audit.md](integrity-audit.md)                   | Financial and inventory integrity audit, ER verification, corrections |
 
 ## Business structure (locations are DATA)
 
-All four locations are supported from day one. They are rows in `locations`, never constants in code.
-Proposed seed data (to be created in a later phase, names to be confirmed by the owner):
+**The schema does not depend on how many locations exist or what they are called.** Locations are rows in
+`locations` (with a `location_type` of `factory`, `outlet`, `office` or `warehouse` and capability flags),
+never constants in code. Every example in these documents uses the neutral names **Location A** and
+**Location B**.
 
-| Code | Name                                | `location_type` | Initial `status` |
-| ---- | ----------------------------------- | --------------- | ---------------- |
-| MU1  | Manufacturing Unit 1 — Jalebi Chowk | factory         | **operational**  |
-| MU2  | Manufacturing Unit 2                | factory         | planned          |
-| MU3  | Manufacturing Unit 3                | factory         | planned          |
-| HO   | Head Office                         | office          | planned          |
+Which locations exist is an **owner decision that is not settled**. There are two candidate seed
+sets, and the evidence for each is recorded here so that nothing is assumed:
 
-- No outlet exists and none is assumed. The `outlet` and `warehouse` types stay available for the future.
+| Candidate                  | Locations                                                                                                            | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A — original scope**     | One Factory and one Outlet/Shop at the start, with later additions possible                                          | Phase 0 files merged by the owner in PR #1: `docs/architecture.md` (line 28), `docs/decisions.md` (decision 3), `packages/shared/src/locations.ts` ("one Factory and one Outlet is only the initial setup"). Repository history has no issue, review or comment that changes it.                                                                                                                                                         |
+| **B — Phase 1 brief list** | Manufacturing Unit 1 (Jalebi Chowk, operational), Manufacturing Unit 2, Manufacturing Unit 3, Head Office, no outlet | Only one source: the owner's Phase 1 kickoff message in the Claude chat (section "Actual business structure": "All four locations must be supported in the initial database design", "Initially, only Manufacturing Unit 1 — Jalebi Chowk will be operational", "Do not assume an outlet currently exists"). It was **not** written to the repository, and no GitHub issue, comment or review records it. It conflicts with candidate A. |
+
+**Status in this proposal:** the earlier revision of these documents treated candidate B as approved. That
+was an assumption and has been removed. The proposal now treats **A (the original approved scope) as the
+default** and B as a **pending owner confirmation** (owner-questions Q-1). Nothing in the schema changes
+between them: both are just different `locations` rows.
+
+- Further locations of any type can be added later as data. The `outlet`, `factory`, `office` and `warehouse` types are all available.
 - A location's `status` (`planned` / `operational` / `closed`) and capability flags (`can_hold_stock`,
   `can_produce`, `can_sell`, `can_hold_cash`) are data. The database refuses new transactions at a
   location that is not operational or lacks the capability. Going live with Unit 2 is an `UPDATE` of
@@ -86,7 +96,7 @@ statements need a small follow-up edit:
 
 | Phase 0 file                                                          | Now out of date                                                                                                                |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `docs/architecture.md`, `docs/decisions.md`, `docs/database-draft.md` | "One Factory and one Outlet" — the real structure is three manufacturing units and a Head Office, with no outlet               |
+| `docs/architecture.md`, `docs/decisions.md`, `docs/database-draft.md` | "One Factory and one Outlet" — **only if** the owner confirms a different structure (owner-questions Q-1); otherwise unchanged |
 | `docs/open-questions.md`                                              | Questions 1–3 are answered by the owner's confirmed rules (see [owner-questions.md](owner-questions.md))                       |
 | `docs/permissions.md`                                                 | Operators can see a customer's total balance across locations; transfers need separate dispatch/receive permissions            |
 | `docs/database-draft.md`                                              | Table list is replaced by [tables.md](tables.md) (adds `items`, `payment_allocations` detail, `batch_guard`, etc.)             |
