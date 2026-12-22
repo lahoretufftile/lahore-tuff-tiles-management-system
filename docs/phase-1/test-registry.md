@@ -2,7 +2,31 @@
 
 **Starting commit for this registry:** `e53e408d41f3dc2d0f27ad3b1f993f29808ed2c4`. Regenerated in the final correction pass.
 
-> **Evidence status.** Everything below is **SQLite evidence only**: scratch Python `sqlite3` scripts (SQLite 3.53.1), reduced schemas, a D1-style batch emulated with `BEGIN IMMEDIATE ... COMMIT`, foreign keys on. The scripts are **not in the repository** (no SQL, no code was added). Nothing has run on Cloudflare D1; checklist items D-1 to D-14 and R-1 are unverified; the complete 45-table design has never been run as one schema; SQLite concurrency experiments do not establish D1 concurrency behaviour.
+> **Evidence status.** Everything below is **SQLite evidence only**: scratch Python `sqlite3` scripts (SQLite 3.53.1), reduced schemas, a D1-style batch emulated with `BEGIN IMMEDIATE ... COMMIT`, foreign keys on. The scripts are **not in the repository** (no SQL, no code was added). Nothing has run on Cloudflare D1; checklist items D-1 to D-17 and R-1 are unverified; the complete 45-table design has never been run as one schema; SQLite concurrency experiments do not establish D1 concurrency behaviour.
+
+## Identifier families (eleventh commit, RV-6)
+
+Several short ids look alike but belong to different families. Historical names in captured output are **not**
+renamed; use the long form when there is any doubt.
+
+| Id as written                          | Family (long form)                                                                                                                                                                                | Where                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `R1`-`R17c`, `R10`, `R11`, `R12`, ...  | **Scenario ids** of the _returns_ group (prototype #3 group C), e.g. "scenario R12: void a return with credit partly used"                                                                        | section C of this file                |
+| `Query 1`-`Query 22`                   | **Reconciliation queries** of prototype #3 (the 22 queries); "query 10" = unsealed sales holding stock or counters                                                                                | "The 22 reconciliation queries" below |
+| `R1`-`R9` in prototype #5 output       | **Transfer reconciliation queries** of prototype #5 (nine); "transfer reconciliation R9" = in-transit stock left behind                                                                           | prototype #5 section                  |
+| `R1`-`R12` in prototype #6 output      | **Transfer reconciliation queries** of prototype #6 (twelve): R1-R9 as in #5, plus R10 transfer steps without an audit row, R11 audit rows claiming an unsupported step, R12 duplicate audit rows | prototype #6 section                  |
+| `R-1`                                  | **Checklist item** "rounding vectors on D1"                                                                                                                                                       | d1-validation-checklist.md            |
+| `D-1`-`D-17`                           | **D1 checklist items**                                                                                                                                                                            | d1-validation-checklist.md            |
+| `D-14` in README / workflows / tables  | **Design decision** number 14 ("stock refused below zero"), unrelated to checklist item D-14 ("replay the prototypes")                                                                            | README "Key proposed decisions"       |
+| `Q-1`-`Q-48`                           | **Owner questions**                                                                                                                                                                               | owner-questions.md                    |
+| `AC-1`-`AC-17`                         | **Audit-completeness queries** (new, specified; not part of the 22 and not run on real data)                                                                                                      | integrity-audit.md section 11         |
+| `RV-1`-`RV-7`                          | **Review findings** of the independent review of commit 632a7b8                                                                                                                                   | integrity-audit.md section 7          |
+| `K-1`-`K-23`, `F-1`-`F-39`, `E-`, `W-` | Risks, audit findings, correction ids                                                                                                                                                             | migration plan, integrity audit       |
+
+Rule for new text: write "scenario R12", "reconciliation query 10", "transfer reconciliation R10", "checklist item
+R-1", "design decision D-14" or "checklist item D-14" rather than the bare id. Transfer reconciliation R10-R12 are
+the transfer-specific cases of audit completeness; AC-14 to AC-16 generalise them ("R10 = AC-14, R11 = AC-15,
+R12 = AC-16, restricted to transfers").
 
 ## How to read the counts
 
@@ -503,7 +527,7 @@ Also tested: deleting a transfer header that still has lines (D7) is refused by 
 
 **Combined-integrity results (documented design).** Dispatch refused for missing quantities or snapshot (C2, C3); a dispatch whose second line exceeds the stock is refused as a whole and the first line's movements are rolled back (C4, C4b); a valid two-line dispatch moves exactly the expected balances with two movements per line (C5-C5d); **missing, duplicate, incorrect and mismatched movements** are all refused with no state change (M1-M16: duplicate dispatch / transit_in, wrong quantity, wrong location, wrong bucket, wrong item, receipt while only dispatched, no source line, nonexistent line, one line's quantity on another line, movement for a requested transfer, reversals with wrong quantity or wrong line, update of a movement, forged balance); receive with incomplete or unbalanced quantities, or a snapshot change, is refused, a batch where line 2 is invalid rolls back line 1 (V1-V4b); a valid receive leaves in-transit at 0 and preserves the snapshot (V5-V5e); repeat receive, cancel after receive, late edits and late insertion are refused (V6-V11); cancelling in transit with a snapshot change is refused as a whole, a wrong hand-made reversal is refused, the valid cancel restores stock, writes one reversal per movement and keeps the snapshot (K1-K10). **Worker-visible behaviour:** a status update guarded by `WHERE status = <expected>` that matches no row **commits and changes nothing** (C6a): the Worker must use the read-back audit statement of prototype #6, not an affected-row check; the unguarded repeat is refused with `bad_state` (C6, V8, V9, K6).
 
-**Not demonstrated.** The six other movement source columns and their foreign keys; deleting a transfer header with no lines; whether the factors equal the item's conversion entry; the Worker; D1 (batch atomicity, foreign-key and trigger behaviour are unverified, D-1 to D-14 and R-1). The mutation test shows that each of the 8 injected corruptions is detected by one of the 9 transfer reconciliation queries; it does not show that the queries are complete.
+**Not demonstrated (at the ninth commit; the six other source columns and header deletion were tested in prototype #6, tenth commit).** The six other movement source columns and their foreign keys; deleting a transfer header with no lines; whether the factors equal the item's conversion entry; the Worker; D1 (batch atomicity, foreign-key and trigger behaviour are unverified, D-1 to D-14 and R-1 at the ninth commit; D-17 items now defined). The mutation test shows that each of the 8 injected corruptions is detected by one of the 9 transfer reconciliation queries; it does not show that the queries are complete.
 
 **Honest notes on first runs.**
 
@@ -631,6 +655,14 @@ design variant: WITH the line-delete guard (sti_no_late_delete)
 
 TOTAL 92 asserting results: 92 as expected, 0 unexpected
 ```
+
+> **Annotation (eleventh commit, RV-2).** The captured line `C6a ... (Worker must check affected rows)` is
+> **historical output of the ninth-commit script and is left exactly as captured; the result (a 0-row guarded
+> UPDATE commits) is unchanged and is still correct.** The parenthesis is **withdrawn wording**: the design does
+> not rely on a Worker check of affected rows (a count read after `db.batch()` cannot undo a commit). The
+> safeguard is the unguarded update plus the read-back audit statement (prototype #6, workflows.md section 1).
+> Likewise the captured names `transfer_item_id` in prototypes #2 to #5 are the scratch column name; the
+> documented name is `stock_transfer_item_id` (prototype #6 uses it).
 
 ## Prototype #6: zero-row updates, source columns, header deletion, snapshot factors (tenth commit)
 

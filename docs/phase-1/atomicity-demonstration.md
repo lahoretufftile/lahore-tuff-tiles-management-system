@@ -26,7 +26,7 @@ is enforced inside the batch**, and shows what goes wrong when it is not.
   is SQLite behaviour that the design assumes for D1 (checklist D-2). **Re-run the equivalent tests on real D1 in
   the implementation phase; D1 compatibility is a mandatory gate before any migration.**
 - **Evidence status:** all results here are SQLite evidence only; the complete 45-table design has never been run as
-  one schema; checklist items D-1 to D-14 and R-1 remain unverified.
+  one schema; checklist items D-1 to D-17 and R-1 remain unverified.
 
 ## The important point: a check after `db.batch()` cannot roll anything back
 
@@ -272,12 +272,21 @@ Start: {'document_sequences': 1, 'sales': 0, 'sale_items': 0, 'stock_movements':
 | Race     | Two Operators sell the last unit at the same time                                                                                                                | Writes are serialised; the second hits the stock `CHECK`   | One sale, one clean error, stock 0, never negative             |
 | Ledger   | After all of the above                                                                                                                                           | Reconciliation queries                                     | 0 violating rows for all three invariants                      |
 
+> **Status note (eleventh commit, RV-1).** Rows T1-T6 are the history of prototypes #1 and #2. "Guarded" in T3-T6
+> means a `batch_guard` precondition or a `changes()` guard that aborts inside the batch; it is **not** the
+> guarded `UPDATE ... AND status = ?` that prototype #6 shows to be unsafe. In v1 neither guard style is used for
+> a status change: the mandatory template is the **unguarded** `UPDATE ... WHERE id = ?`, the state-machine
+> trigger, and the **read-back audit statement** ([workflows.md](workflows.md) section 1, "Status transitions
+> and edits of existing rows: the mandatory template"). The transcript below is kept unchanged as evidence.
+
 ## Lessons carried into the design
 
 1. Anything that must hold is a constraint, a trigger or a guard **in the batch**. After-the-fact checks
    are monitoring only.
-2. Every `UPDATE ... WHERE <expected state>` needs a guard, because zero rows is success to SQLite
-   (the T1/T2 bug).
+2. Zero rows is success to SQLite (the T1/T2 bug), so a status change must not rely on an `UPDATE ... WHERE
+<expected state>` alone. _Corrected in the eleventh commit:_ the earlier wording said such an update "needs
+   a guard"; v1 instead sends the **unguarded** update, lets the state-machine trigger decide, and ends the
+   batch with the read-back audit statement (workflows.md section 1).
 3. The Worker supplies spare ids for rows that SQL will insert; too few makes the batch fail loudly
    instead of posting a partial allocation.
 4. The database cannot force a client to use a batch at all; the Worker must be the only writer, and
@@ -1002,8 +1011,12 @@ was found in the design. What the groups established, and what they show as **in
    must always send it, and a periodic "unsealed documents older than N minutes" report is a sensible control
    (not built).
 2. **Seal before header is a silent no-op (WB7).** The `UPDATE ... SET status='posted'` matches 0 rows, is not an
-   error, and the batch commits an inert sale. The Worker must check the number of rows changed or order the
-   statements correctly.
+   error, and the batch commits an inert sale. _Corrected in the eleventh commit (RV-2):_ the earlier sentence said
+   the Worker "must check the number of rows changed"; that wording is **withdrawn**, because a count read after
+   the batch cannot undo the commit. The Worker must build the batch in the registry's fixed statement order
+   (workflows.md section 8), and the read-back audit statement (workflows.md section 1) is meant to make a seal
+   of a missing document abort the batch. **That read-back was not tested for seals** (prototype #6 covers
+   transfers only); it is scheduled as follow-up item S-3 in migration-plan-and-risks.md.
 3. **Out-of-order or repeated steps abort the whole batch (WB5, WB6, WB8, WB17-WB19, WB22-WB23, WB31-WB32,
    WB35-WB36, WB41, WB43, WB48).** The abort rolls back every earlier statement in the batch (state compared
    before and after, identical).

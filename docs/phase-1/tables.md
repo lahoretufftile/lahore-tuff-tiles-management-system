@@ -3,7 +3,7 @@
 **PROPOSAL — not implemented.** Dialect: SQLite as provided by Cloudflare D1. Foreign keys are always
 enforced in D1.
 
-> **Evidence status.** Enforcement claims in this document describe the **design** and are demonstrated, where marked, only in SQLite prototypes (reduced schemas, scratch scripts outside the repository). The complete 45-table schema has not been run anywhere, and nothing has run on D1; D-1 to D-14 and R-1 are unverified. Read "cannot", "never" and "impossible" in this document in that light. See the evidence-status note in [README.md](README.md).
+> **Evidence status.** Enforcement claims in this document describe the **design** and are demonstrated, where marked, only in SQLite prototypes (reduced schemas, scratch scripts outside the repository). The complete 45-table schema has not been run anywhere, and nothing has run on D1; D-1 to D-17 and R-1 are unverified. Read "cannot", "never" and "impossible" in this document in that light. See the evidence-status note in [README.md](README.md).
 
 ## 1. Conventions
 
@@ -397,6 +397,25 @@ Append-only. Written in the same batch as the action it records (see [access-and
 
 Indexes: `(entity_type, entity_id, occurred_at)`, `(actor_user_id, occurred_at)`, `(location_id, occurred_at)`,
 `(action, occurred_at)`. Triggers block all `UPDATE` and `DELETE`.
+
+**Why `entity_id NOT NULL` is load-bearing (eleventh commit, RV-4).** The read-back audit statement
+([workflows.md](workflows.md) section 1, "Status transitions and edits of existing rows: the mandatory template")
+puts a scalar subquery in `entity_id`, for example `(SELECT id FROM stock_transfers WHERE id = ? AND status =
+'dispatched')`. When the intended change did not happen the subquery is `NULL`; **the only thing that turns that
+into an abort of the whole batch is this `NOT NULL`** (prototype #6 B2, B18-B26, SQLite only; D1 unverified,
+checklist D-2 and D-15). Consequences, recorded so that nobody weakens it by accident:
+
+1. `entity_id` must **never** be made nullable, given a default, or loosened by `COALESCE` in a trigger, not even
+   to accommodate events that have no entity. Such events (`auth.*`, where `actor_user_id` is already allowed to
+   be `NULL`) must supply a non-null `entity_id` by a convention the Worker design still has to fix (not decided
+   here; scheduled as follow-up item S-7 in [migration-plan-and-risks.md](migration-plan-and-risks.md)).
+2. The constraint is **unnamed** in this design (a column `NOT NULL`); a schema test must assert it
+   (`PRAGMA table_info('audit_log')`, `notnull = 1` for `entity_id`) and a constraint test must try to insert
+   a row with `entity_id = NULL` and expect refusal. Both are specified, not written.
+3. The same load is carried by `action`, `entity_type`, `summary` being `NOT NULL`, though only `entity_id` is
+   fed by a subquery.
+4. The pattern guards only a batch that contains it; omission is found by the audit-completeness queries
+   ([integrity-audit.md](integrity-audit.md) section 11).
 
 ### 3.12 `batch_guard` (technical)
 
@@ -1206,8 +1225,10 @@ dispatcher confirms the dispatched quantity. The columns therefore follow the sa
 
 **Evidence for points 1-8 (prototype #5, SQLite only, reduced schema; D1 unverified).** Prototype #5 combines
 the snapshot rules with the quantity, dispatch, receive, cancel and movement-exactness rules of prototype #2 in
-one schema that contains the **actual** foreign key `stock_movements.transfer_item_id -> stock_transfer_items(id)
-ON DELETE RESTRICT` (only this one of the seven movement source columns is modelled). The `RESTRICT` behaviour is
+one schema that contains the **actual** foreign key `stock_movements.stock_transfer_item_id -> stock_transfer_items(id)
+ON DELETE RESTRICT` (only this one of the seven movement source columns is modelled; the scratch script of
+prototypes #2 to #5 named the column `transfer_item_id`, the documented name is `stock_transfer_item_id`, and
+prototype #6 uses the documented name; captured outputs keep the scratch name unchanged). The `RESTRICT` behaviour is
 therefore tested for transfer lines: in the variant **without** the delete trigger, deleting a dispatched,
 received or cancelled-in-transit line was refused by the foreign key, and a control run with
 `PRAGMA foreign_keys=OFF` deleted a dispatched line and left its two movements orphaned. See
