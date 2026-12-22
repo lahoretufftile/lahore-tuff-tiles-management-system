@@ -14,6 +14,7 @@
 - Group 3 simulates the Worker with statement lists; the Worker does not exist.
 - **Prototype #4** (transfer-line unit snapshot lifecycle, late insertion, receiving and cancellation; last section of this file): 66 asserting results, 66 as expected, a separate script; it is **not** included in the 240.
 - **Prototype #5** (line deletion and combined transfer integrity, last section of this file): 92 asserting results in the documented design (94 in the variant without the delete trigger), all as expected, a separate script; it is **not** included in the 240.
+- **Prototype #6** (zero-row updates, all seven movement source columns, header deletion, snapshot factors; last section of this file): 92 asserting results, all as expected, a separate script; it is **not** included in the 240.
 - **Concurrency** (`demo3_conc.py`): 6 experiments, 6 as expected (SQLite file lock; not a D1 run). Prototype #2: 50 of 50. Prototype #1: 24 labelled scenarios, exits 0. #1 and #2 model the earlier guard design and are history; #3 wins where they differ.
 
 ## Counts by group
@@ -500,7 +501,7 @@ Composition of the 92 (documented design): **54 batch scenarios** (commit, or ab
 
 Also tested: deleting a transfer header that still has lines (D7) is refused by the `stock_transfer_id` foreign key; deleting or updating a stock movement is refused (D8, D9, M14); deleting the unit a line uses is refused (D10); dispatching a requested transfer whose lines were all deleted is refused (D6). **Control (D12, `PRAGMA foreign_keys=OFF`, no trigger):** the dispatched line is deleted and its two movements remain orphaned, which shows that the foreign key, not another rule, is what refused D1-D3 in the variant without the trigger. Because the trigger fires before the foreign key, the documented design's refusals D1-D3 are **not** evidence for the foreign key; the variant without the trigger is.
 
-**Combined-integrity results (documented design).** Dispatch refused for missing quantities or snapshot (C2, C3); a dispatch whose second line exceeds the stock is refused as a whole and the first line's movements are rolled back (C4, C4b); a valid two-line dispatch moves exactly the expected balances with two movements per line (C5-C5d); **missing, duplicate, incorrect and mismatched movements** are all refused with no state change (M1-M16: duplicate dispatch / transit_in, wrong quantity, wrong location, wrong bucket, wrong item, receipt while only dispatched, no source line, nonexistent line, one line's quantity on another line, movement for a requested transfer, reversals with wrong quantity or wrong line, update of a movement, forged balance); receive with incomplete or unbalanced quantities, or a snapshot change, is refused, a batch where line 2 is invalid rolls back line 1 (V1-V4b); a valid receive leaves in-transit at 0 and preserves the snapshot (V5-V5e); repeat receive, cancel after receive, late edits and late insertion are refused (V6-V11); cancelling in transit with a snapshot change is refused as a whole, a wrong hand-made reversal is refused, the valid cancel restores stock, writes one reversal per movement and keeps the snapshot (K1-K10). **Worker-visible behaviour:** a status update guarded by `WHERE status = <expected>` that matches no row **commits and changes nothing** (C6a): the Worker must check the affected-row count; the unguarded repeat is refused with `bad_state` (C6, V8, V9, K6).
+**Combined-integrity results (documented design).** Dispatch refused for missing quantities or snapshot (C2, C3); a dispatch whose second line exceeds the stock is refused as a whole and the first line's movements are rolled back (C4, C4b); a valid two-line dispatch moves exactly the expected balances with two movements per line (C5-C5d); **missing, duplicate, incorrect and mismatched movements** are all refused with no state change (M1-M16: duplicate dispatch / transit_in, wrong quantity, wrong location, wrong bucket, wrong item, receipt while only dispatched, no source line, nonexistent line, one line's quantity on another line, movement for a requested transfer, reversals with wrong quantity or wrong line, update of a movement, forged balance); receive with incomplete or unbalanced quantities, or a snapshot change, is refused, a batch where line 2 is invalid rolls back line 1 (V1-V4b); a valid receive leaves in-transit at 0 and preserves the snapshot (V5-V5e); repeat receive, cancel after receive, late edits and late insertion are refused (V6-V11); cancelling in transit with a snapshot change is refused as a whole, a wrong hand-made reversal is refused, the valid cancel restores stock, writes one reversal per movement and keeps the snapshot (K1-K10). **Worker-visible behaviour:** a status update guarded by `WHERE status = <expected>` that matches no row **commits and changes nothing** (C6a): the Worker must use the read-back audit statement of prototype #6, not an affected-row check; the unguarded repeat is refused with `bad_state` (C6, V8, V9, K6).
 
 **Not demonstrated.** The six other movement source columns and their foreign keys; deleting a transfer header with no lines; whether the factors equal the item's conversion entry; the Worker; D1 (batch atomicity, foreign-key and trigger behaviour are unverified, D-1 to D-14 and R-1). The mutation test shows that each of the 8 injected corruptions is detected by one of the 9 transfer reconciliation queries; it does not show that the queries are complete.
 
@@ -627,6 +628,158 @@ design variant: WITH the line-delete guard (sti_no_late_delete)
 [MU7 movement attached to a requested transfer] after corruption, query 'R5' returns 6 (>0 expected): PASS
 [MU8 in-transit stock left behind-pre clean copy reconciles] all 9 transfer reconciliation queries return 0: PASS
 [MU8 in-transit stock left behind] after corruption, query 'R9' returns 1 (>0 expected): PASS
+
+TOTAL 92 asserting results: 92 as expected, 0 unexpected
+```
+
+## Prototype #6: zero-row updates, source columns, header deletion, snapshot factors (tenth commit)
+
+A separate scratch script (`transfer_atomic.py`, outside the repository, not committed), **SQLite 3.53.1, reduced schema, `PRAGMA foreign_keys=ON`**, each scenario run as `BEGIN IMMEDIATE ... COMMIT`/`ROLLBACK`: the schema of prototype #5 plus an `audit_log` (`entity_id NOT NULL`, append-only), a stand-in table for "another business operation", and **all seven** `stock_movements` source columns with real foreign keys (`ON DELETE RESTRICT`), an exactly-one-source `CHECK` and one partial unique index per source. **Not part of the 240 results and not a D1 run.** Exactness (quantity, location, bucket) is modelled for the transfer types only; for the other six source types the movement trigger checks only that the matching source column is set (**structural coverage, not exactness**).
+
+Result: **92 asserting results (80 batch scenarios, 7 value assertions, 5 reconciliation checks), 92 as expected, 0 unexpected**, exit 0. The variant without the new header-delete trigger (`--no-header-guard`) also gives 92 of 92.
+
+| Question                                                           | Scenarios                          | Result                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------ | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Does a zero-row guarded `UPDATE` let the rest of the batch commit? | A1-A3                              | **Yes.** A guarded dispatch of a missing transfer, of an already dispatched one, and a guarded receive of a requested one all committed with an audit row and another operation. No movement or balance changed. The audit rows were false.            |
+| Does reconciliation notice the false rows afterwards?              | A4                                 | Yes (R11 and R12), but only after the commit.                                                                                                                                                                                                          |
+| Does the read-back audit statement abort the batch?                | B2, B19, B20, B25                  | Yes: a `NULL` read-back violates `audit_log.entity_id NOT NULL`; the other operation in the batch does not survive (B2b).                                                                                                                              |
+| Valid operations still succeed                                     | B1, B3, B6, B9, B12, B21, B23, B26 | Yes, with correct balances, movements, audit rows and other operations (B3b, B9b).                                                                                                                                                                     |
+| Duplicate dispatch, receipt, cancellation                          | B4, B7, B8, B10-B13                | All refused with `bad_state`; no partial effect.                                                                                                                                                                                                       |
+| Every invalid status transition (12 combinations)                  | B14                                | All refused with `bad_state`, with another operation in the same batch, state unchanged.                                                                                                                                                               |
+| Steps that check themselves                                        | B5, B22, B24                       | A dispatch or receive after a zero-row quantity update is refused by the trigger (`transfer_incomplete`) with no read-back.                                                                                                                            |
+| Limits the database cannot see                                     | B15, B16, B16b, B17                | A bare unguarded update of a missing id commits and changes nothing (B15). A dispatch committed without its audit statement is flagged only afterwards (R10, B16b). A read-back placed before the update refuses a valid dispatch (fails closed, B17). |
+
+**Source columns (S1-S10), structural only.** For each of the six other columns: a movement with a nonexistent parent is refused by the foreign key; one with an existing parent commits; a duplicate (source, type) is refused by the unique index; deleting the parent row that has a movement is refused by `ON DELETE RESTRICT` (these parent tables have no delete trigger, so the foreign key is the barrier). Two sources, or a type that does not match its column, are refused (S5, S7, S8); a movement with no source is refused by the exactness trigger before the `CHECK` is reached (S6). The seventh column (transfer line) is covered by S9 and prototype #5. **Not demonstrated:** exactness of the six types in the same schema as transfers (prototype #3 covers them separately), reversals for the six types, and real parent-table definitions.
+
+**Header deletion (H1-H5).** A header with lines cannot be deleted (foreign key). A requested header whose lines were all removed can be deleted (H2). An empty requested transfer cannot be dispatched (H5). Variant **without** the new `BEFORE DELETE` trigger on `stock_transfers`:
+
+```text
+header-delete guard: ABSENT (baseline variant)
+[H1 delete a header that still has a line] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[H2 delete the line, then the header, of a requested transfer (header has no line)] expect=ok: PASS  COMMITTED
+[H3 delete the header of a transfer cancelled before dispatch whose lines were removed] expect=ok: PASS  COMMITTED
+[H4 delete the header of a dispatched transfer (it has lines and movements)] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[H5 an empty requested transfer cannot be dispatched] expect=transfer_incomplete: PASS  ROLLED BACK: transfer_incomplete
+TOTAL 92 asserting results: 92 as expected, 0 unexpected
+```
+
+With the trigger (the documented design), H3 (a cancelled header with no lines) is refused with `transfer_not_requested`; without it H3 is **allowed** (the gap; nothing else restricts it) and H4 is refused only by the foreign key.
+
+**Snapshot factors versus `item_unit_conversions` (F1-F6), option only.** In a separate database with an optional dispatch-time trigger: a snapshot equal to the item's conversion (or the base unit at 1/1) dispatches; a differing factor, or a base unit with another factor, is refused; and, **as a drawback**, a snapshot that was valid when requested is refused if the conversion is edited before dispatch (F5). Without the trigger (the current design) a differing snapshot is accepted (F6), and an informational Class C query reports it (F6b). The trigger is **not adopted**: every other `+Q` line copies its factor with no database link to the conversion table, and the policy is owner question Q-48.
+
+**Honest notes on first runs.** The first complete run reported 3 unexpected results, all **test-script errors**: (1) A2b expected a second dispatch audit row, but the set-up dispatch had been written without an audit row; (2) A4 therefore found no duplicate audit row; (3) S6 expected the `CHECK` message, but the exactness trigger runs first. The script was corrected (set-up uses the template; S6 expects `movement_inconsistent`). No trigger or constraint was changed to obtain a pass. **A documentation error was also found:** the ninth-commit text said the Worker "must check the affected-row count", which contradicts the design principle that a count read after `db.batch()` is never a safeguard; that text was withdrawn and replaced by the read-back audit statement.
+
+Full output (`python3 -I transfer_atomic.py`):
+
+```text
+header-delete guard: present
+
+== PART A: a status-guarded UPDATE that matches zero rows, followed by another operation ==
+[A1 guarded dispatch of a transfer id that does not exist, then an audit row and another operation] expect=ok: PASS  COMMITTED
+[A1b the batch COMMITTED: 'transfer.dispatch' audit row for NOPE and the other operation both exist, and no transfer NOPE exists] value assertion: expected '1,1,0', got '1,1,0': PASS
+[A2 guarded dispatch of an already dispatched transfer (WHERE status='requested'), audit row, another operation] expect=ok: PASS  COMMITTED
+[A2b ... committed: a second 'transfer.dispatch' audit row exists for TA, movements unchanged (2)] value assertion: expected '2,2', got '2,2': PASS
+[A3 guarded receive of a transfer that is still requested (WHERE status='dispatched'), audit row] expect=ok: PASS  COMMITTED
+[A3b ... committed: audit claims a receive, the transfer is still 'requested'] value assertion: expected '1,requested', got '1,requested': PASS
+[A4 reconciliation sees the false audit rows (R11 and R12 non-zero)] reconciliation (12 queries) non-zero: {'R11 audit rows claiming a transfer step that its status does not support': 2, 'R12 duplicate audit rows for one transfer step': 1}: PASS
+   -> stock movements and balances were NOT affected (the triggers fire only on a real status change), but the audit trail and any other statement in the batch committed.
+
+== PART B: database-level safeguard (unguarded UPDATE + read-back audit row) ==
+[B1 request transfer TB with one line, plus another operation] expect=ok: PASS  COMMITTED
+[B2 safe dispatch of a NON-EXISTENT transfer, with another operation in the same batch] expect=NULL: PASS  ROLLED BACK: NOT NULL constraint failed: audit_log.entity_id
+[B2b nothing from that batch survived (no audit row, no other operation)] value assertion: expected '0,1', got '0,1': PASS
+[B3 valid safe dispatch of TB with another operation] expect=ok: PASS  COMMITTED
+[B3b stock moved (LA TILE 7000, LB in transit 3000), 2 movements, 1 audit row, other op present] value assertion: expected '7000,3000,2,1,1', got '7000,3000,2,1,1': PASS
+-- duplicates --
+[B4 duplicate dispatch (same request replayed)] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B5 dispatched transfer: receive without received quantities] expect=transfer_incomplete: PASS  ROLLED BACK: transfer_incomplete
+[B6 valid receive (2850 good, 100 damaged, 50 short) with the quantity updates in the same batch] expect=ok: PASS  COMMITTED
+[B7 duplicate receive] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B8 cancel after receive] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B9 valid cancel in transit] expect=ok: PASS  COMMITTED
+[B9b cancel in transit restored the source (LA TILE back to 7000 after TB's 3000 left) and the in-transit net of TC is 0] value assertion: expected '0,7000', got '0,7000': PASS
+[B10 duplicate cancel] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B11 dispatch a cancelled transfer] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B12 valid cancel of a requested transfer] expect=ok: PASS  COMMITTED
+[B13 duplicate cancel of a requested-then-cancelled transfer] expect=bad_state: PASS  ROLLED BACK: bad_state
+-- every invalid status transition aborts the whole batch (state fingerprint unchanged) --
+[B14 invalid transition requested -> requested, unguarded UPDATE + another operation] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B14 invalid transition requested -> received, unguarded UPDATE + another operation] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B14 invalid transition dispatched -> requested, unguarded UPDATE + another operation] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B14 invalid transition dispatched -> dispatched, unguarded UPDATE + another operation] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B14 invalid transition received -> requested, unguarded UPDATE + another operation] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B14 invalid transition received -> dispatched, unguarded UPDATE + another operation] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B14 invalid transition received -> received, unguarded UPDATE + another operation] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B14 invalid transition received -> cancelled, unguarded UPDATE + another operation] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B14 invalid transition cancelled -> requested, unguarded UPDATE + another operation] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B14 invalid transition cancelled -> dispatched, unguarded UPDATE + another operation] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B14 invalid transition cancelled -> received, unguarded UPDATE + another operation] expect=bad_state: PASS  ROLLED BACK: bad_state
+[B14 invalid transition cancelled -> cancelled, unguarded UPDATE + another operation] expect=bad_state: PASS  ROLLED BACK: bad_state
+-- Worker omissions the database cannot see (remaining limitations) --
+[B15 Worker sends only the unguarded UPDATE for a missing transfer and nothing else] expect=ok: PASS  COMMITTED
+[B16 Worker dispatches TE but forgets the audit statement] expect=ok: PASS  COMMITTED
+[B16b reconciliation flags the missing audit row (R10 only)] reconciliation (12 queries) non-zero: {'R10 transfer steps without their audit row': 1}: PASS
+[B17 wrong order: the read-back audit row placed BEFORE the status UPDATE aborts a valid dispatch (fails closed)] expect=NOT NULL: PASS  ROLLED BACK: NOT NULL constraint failed: audit_log.entity_id
+-- edits and deletes that match zero rows --
+[B18 naive snapshot edit of a line id that does not exist (plain audit row): commits, the edit never happened] expect=ok: PASS  COMMITTED
+[B19 same edit with the read-back audit row: aborts] expect=NOT NULL: PASS  ROLLED BACK: NOT NULL constraint failed: audit_log.entity_id
+[B20 edit with a wrong transfer id in the WHERE clause (line exists but belongs to TG): aborts] expect=NOT NULL: PASS  ROLLED BACK: NOT NULL constraint failed: audit_log.entity_id
+[B21 valid snapshot edit with the read-back audit row] expect=ok: PASS  COMMITTED
+[B22 dispatch after a zero-row quantity update is refused by the dispatch trigger itself (no read-back needed)] expect=transfer_incomplete: PASS  ROLLED BACK: transfer_incomplete
+[B23 valid quantity update and dispatch] expect=ok: PASS  COMMITTED
+[B24 receive after a zero-row received-quantity update is refused by the receive trigger itself] expect=transfer_incomplete: PASS  ROLLED BACK: transfer_incomplete
+[B25 delete of a line id that does not exist, with an existence pre-check audit row BEFORE the DELETE: aborts] expect=NOT NULL: PASS  ROLLED BACK: NOT NULL constraint failed: audit_log.entity_id
+[B26 valid line delete with the pre-check audit row (requested transfer)] expect=ok: PASS  COMMITTED
+[B27 reconciliation after Part B: only R10 is non-zero, caused by the deliberate omission in B16] reconciliation (12 queries) non-zero: {'R10 transfer steps without their audit row': 1}: PASS
+[B28 reconciliation of the invalid-transition fixture] reconciliation (12 queries) all 0: PASS
+
+== PART C1: all seven stock_movements source columns (structural coverage only; exactness of the six other types is NOT tested here) ==
+[S1 sale_item_id: movement with a nonexistent parent row] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[S2 sale_item_id: valid movement with an existing parent row] expect=ok: PASS  COMMITTED
+[S3 sale_item_id: duplicate (source, type) among originals] expect=UNIQUE: PASS  ROLLED BACK: UNIQUE constraint failed: stock_movements.sale_item_id, stock_movements.movement_type
+[S4 sale_item_id: delete the parent row that has a movement] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[S1 sale_return_item_id: movement with a nonexistent parent row] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[S2 sale_return_item_id: valid movement with an existing parent row] expect=ok: PASS  COMMITTED
+[S3 sale_return_item_id: duplicate (source, type) among originals] expect=UNIQUE: PASS  ROLLED BACK: UNIQUE constraint failed: stock_movements.sale_return_item_id, stock_movements.movement_type
+[S4 sale_return_item_id: delete the parent row that has a movement] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[S1 purchase_item_id: movement with a nonexistent parent row] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[S2 purchase_item_id: valid movement with an existing parent row] expect=ok: PASS  COMMITTED
+[S3 purchase_item_id: duplicate (source, type) among originals] expect=UNIQUE: PASS  ROLLED BACK: UNIQUE constraint failed: stock_movements.purchase_item_id, stock_movements.movement_type
+[S4 purchase_item_id: delete the parent row that has a movement] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[S1 production_batch_id: movement with a nonexistent parent row] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[S2 production_batch_id: valid movement with an existing parent row] expect=ok: PASS  COMMITTED
+[S3 production_batch_id: duplicate (source, type) among originals] expect=UNIQUE: PASS  ROLLED BACK: UNIQUE constraint failed: stock_movements.production_batch_id, stock_movements.movement_type
+[S4 production_batch_id: delete the parent row that has a movement] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[S1 production_material_usage_id: movement with a nonexistent parent row] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[S2 production_material_usage_id: valid movement with an existing parent row] expect=ok: PASS  COMMITTED
+[S3 production_material_usage_id: duplicate (source, type) among originals] expect=UNIQUE: PASS  ROLLED BACK: UNIQUE constraint failed: stock_movements.production_material_usage_id, stock_movements.movement_type
+[S4 production_material_usage_id: delete the parent row that has a movement] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[S1 stock_adjustment_item_id: movement with a nonexistent parent row] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[S2 stock_adjustment_item_id: valid movement with an existing parent row] expect=ok: PASS  COMMITTED
+[S3 stock_adjustment_item_id: duplicate (source, type) among originals] expect=UNIQUE: PASS  ROLLED BACK: UNIQUE constraint failed: stock_movements.stock_adjustment_item_id, stock_movements.movement_type
+[S4 stock_adjustment_item_id: delete the parent row that has a movement] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[S5 two source columns set on one movement] expect=ck_mov_exactly_one_source: PASS  ROLLED BACK: CHECK constraint failed: ck_mov_exactly_one_source
+[S6 no source column set (refused by the exactness trigger, which runs before the CHECK)] expect=movement_inconsistent: PASS  ROLLED BACK: movement_inconsistent
+[S7 movement type does not match its source column (sale_issue carrying a purchase item)] expect=movement_inconsistent: PASS  ROLLED BACK: movement_inconsistent
+[S8 transfer movement carrying a sale item instead of a transfer line] expect=movement_inconsistent: PASS  ROLLED BACK: movement_inconsistent
+[S9 delete the transfer line that has movements (seventh source column, real foreign key)] expect=transfer_not_requested: PASS  ROLLED BACK: transfer_not_requested
+[S10 reconciliation after the source-column tests] reconciliation (12 queries) all 0: PASS
+
+== PART C2: deleting a transfer header ==
+[H1 delete a header that still has a line] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[H2 delete the line, then the header, of a requested transfer (header has no line)] expect=ok: PASS  COMMITTED
+[H3 delete the header of a transfer cancelled before dispatch whose lines were removed] expect=transfer_not_requested: PASS  ROLLED BACK: transfer_not_requested
+[H4 delete the header of a dispatched transfer (it has lines and movements)] expect=transfer_not_requested: PASS  ROLLED BACK: transfer_not_requested
+[H5 an empty requested transfer cannot be dispatched] expect=transfer_incomplete: PASS  ROLLED BACK: transfer_incomplete
+
+== PART C3: must snapshot factors match item_unit_conversions? (option tested in a separate database; NOT adopted) ==
+[F1 option ON: snapshot equals the item's current conversion (BOX 144/100) - dispatch] expect=ok: PASS  COMMITTED
+[F2 option ON: base unit with 1/1 - dispatch] expect=ok: PASS  COMMITTED
+[F3 option ON: snapshot factor differs from the conversion (BOX 150/100) - dispatch refused] expect=transfer_snapshot_conversion_mismatch: PASS  ROLLED BACK: transfer_snapshot_conversion_mismatch
+[F4 option ON: base unit with a factor other than 1/1 - refused] expect=transfer_snapshot_conversion_mismatch: PASS  ROLLED BACK: transfer_snapshot_conversion_mismatch
+[F5 option ON, DRAWBACK: the conversion was edited after the request, so a previously valid snapshot is now refused at dispatch] expect=transfer_snapshot_conversion_mismatch: PASS  ROLLED BACK: transfer_snapshot_conversion_mismatch
+[F6 option OFF (current design): a snapshot that differs from the conversion (BOX 150/100) is accepted at dispatch] expect=ok: PASS  COMMITTED
+[F6b informational query: lines whose snapshot differs from the current conversion (Class C, would report 1)] value assertion: expected 1, got 1: PASS
 
 TOTAL 92 asserting results: 92 as expected, 0 unexpected
 ```

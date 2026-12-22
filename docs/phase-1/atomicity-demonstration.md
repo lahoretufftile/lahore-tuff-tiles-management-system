@@ -36,6 +36,8 @@ already permanent, so the Worker would have to post compensating rows. This desi
 treats an after-the-fact count as a safeguard. Likewise a Worker "read, decide, then write" is a race.
 Both appear below only as the **naive** cases (T1/T2) that the guarded design replaces.
 
+A related trap was investigated in the tenth commit: a **zero-row `UPDATE`** (for example `... WHERE id = ? AND status = <expected>` that matches nothing) is not an error, so everything else in its batch commits. The safeguard is a statement **inside** the batch, not a count after it; see "Prototype #6" at the end of this file.
+
 ## Key parts of the prototype schema (excerpts)
 
 Guards: one trigger per literal label. The guard inserts a row only when the rule is **violated**.
@@ -1043,3 +1045,30 @@ was found in the design. What the groups established, and what they show as **in
 - **Query 10 (reconciliation).** Title narrowed to what its SQL checks (see above).
 - **R8b.** The row is named "forge a return_credit payment ... " but is a _setup_ step (a return with a cash refund only,
   expected to commit). The forgery attempt is **R8c**, which is refused. R8b asserts only the commit.
+
+## Prototype #6 (tenth commit): zero-row updates and the read-back audit statement
+
+**What was asked.** If a status-guarded `UPDATE` matches zero rows inside a batch, does the rest of the batch commit, which transfer operations then depend on an affected-row check, and what makes the **batch itself** abort?
+
+**Result (SQLite 3.53.1, reduced schema; D1 unverified).** Yes, the rest commits. A guarded dispatch of a missing transfer, a repeat of an already dispatched one, and a guarded receive of a requested one each committed together with an audit row and another business operation. No stock movement or balance changed, because the movement triggers fire only on a real status change. The audit rows were false (A1-A3), and reconciliation (R11, R12) noticed them only afterwards.
+
+**The safeguard (a statement pattern, not a new table or constraint).**
+
+```sql
+UPDATE stock_transfers SET status = 'dispatched' WHERE id = :id;          -- unguarded
+INSERT INTO audit_log (id, action, entity_type, entity_id, summary, request_id)
+VALUES (:aid, 'transfer.dispatch', 'stock_transfer',
+        (SELECT id FROM stock_transfers WHERE id = :id AND status = 'dispatched'),   -- read back
+        :summary, :req);
+```
+
+Unguarded, the state-machine trigger aborts any invalid, repeated or same-status transition (`bad_state`); only a missing id matches zero rows. The read-back subquery is then `NULL`, `audit_log.entity_id` is `NOT NULL`, and the **whole batch aborts**, including any other operation in it (B2, B2b). Quantity and snapshot updates need no read-back, because the following status step fails `transfer_incomplete` / `transfer_snapshot_missing`; snapshot corrections and line deletes use a read-back / existence statement (B18-B26).
+
+| Kind of protection              | What it covers                                                                                                                                                                                                                                      | Status                                         |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| **Database-enforced atomicity** | invalid, repeated and out-of-order transitions; missing quantities, snapshot, lines; failed read-back; no partial movement, balance, audit or other statement                                                                                       | SQLite-tested (#6 B1-B26); D1 unverified (D-1) |
+| **Worker preconditions**        | build every transfer batch from the template; collect snapshot and quantities first; permissions; map named errors                                                                                                                                  | specified; Worker does not exist               |
+| **Worker affected-row checks**  | none relied on; a count read after the batch cannot undo anything                                                                                                                                                                                   | withdrawn as a safeguard                       |
+| **Unavoidable limitations**     | the database cannot detect a batch that omits the read-back statement or uses the guarded form; reconciliation R10/R11/R12 detects it afterwards, cannot undo it; other document types should use the same pattern (not tested here); D1 unverified | recorded                                       |
+
+Full results, source-column coverage, header deletion and the snapshot-factor option are in [test-registry.md](test-registry.md) (Prototype #6) and [integrity-audit.md](integrity-audit.md) section 10.
