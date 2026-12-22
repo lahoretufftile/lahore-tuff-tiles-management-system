@@ -18,20 +18,20 @@ This folder is the proposed relational design for Lahore Tuff Tiles, targeting *
 
 ## Reading order
 
-| #   | Document                                                   | Deliverables covered (from the Phase 1 brief)                                                              |
-| --- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| 1   | This file                                                  | Summary, principles, key decisions                                                                         |
-| 2   | [owner-questions.md](owner-questions.md)                   | 15 — decisions only the owner can make                                                                     |
-| 3   | [tables.md](tables.md)                                     | 1, 2, 3, 5 — inventory, columns, keys, indexes                                                             |
-| 4   | [er-diagram.md](er-diagram.md)                             | 4 — relationships and cardinality (Mermaid)                                                                |
-| 5   | [workflows.md](workflows.md)                               | 6, 7, 8, 9, 10 — movement, production, sales, payments, transfers                                          |
-| 6   | [access-and-audit.md](access-and-audit.md)                 | 11, 12 — permissions enforcement, audit, reversal                                                          |
-| 7   | [migration-plan-and-risks.md](migration-plan-and-risks.md) | 13, 14 — migration order, integrity/security risks                                                         |
-| 8   | [atomicity-demonstration.md](atomicity-demonstration.md)   | Evidence that failures roll the whole batch back (prototype)                                               |
-| 9   | [integrity-audit.md](integrity-audit.md)                   | Financial and inventory integrity audit, ER verification, corrections                                      |
-| 10  | [rounding-vectors.md](rounding-vectors.md)                 | Rounding rules, test vectors and their results                                                             |
-| 11  | [d1-validation-checklist.md](d1-validation-checklist.md)   | What must be tested on Cloudflare D1 before any compatibility claim                                        |
-| 12  | [test-registry.md](test-registry.md)                       | All 240 asserting prototype results, grouped, and the 22 reconciliation queries with results (SQLite only) |
+| #   | Document                                                   | Deliverables covered (from the Phase 1 brief)                                                                                                                      |
+| --- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | This file                                                  | Summary, principles, key decisions                                                                                                                                 |
+| 2   | [owner-questions.md](owner-questions.md)                   | 15 — decisions only the owner can make                                                                                                                             |
+| 3   | [tables.md](tables.md)                                     | 1, 2, 3, 5 — inventory, columns, keys, indexes                                                                                                                     |
+| 4   | [er-diagram.md](er-diagram.md)                             | 4 — relationships and cardinality (Mermaid)                                                                                                                        |
+| 5   | [workflows.md](workflows.md)                               | 6, 7, 8, 9, 10 — movement, production, sales, payments, transfers                                                                                                  |
+| 6   | [access-and-audit.md](access-and-audit.md)                 | 11, 12 — permissions enforcement, audit, reversal                                                                                                                  |
+| 7   | [migration-plan-and-risks.md](migration-plan-and-risks.md) | 13, 14 — migration order, integrity/security risks                                                                                                                 |
+| 8   | [atomicity-demonstration.md](atomicity-demonstration.md)   | Evidence that failures roll the whole batch back (prototype)                                                                                                       |
+| 9   | [integrity-audit.md](integrity-audit.md)                   | Financial and inventory integrity audit, ER verification, corrections                                                                                              |
+| 10  | [rounding-vectors.md](rounding-vectors.md)                 | Rounding rules, test vectors and their results                                                                                                                     |
+| 11  | [d1-validation-checklist.md](d1-validation-checklist.md)   | What must be tested on Cloudflare D1 before any compatibility claim                                                                                                |
+| 12  | [test-registry.md](test-registry.md)                       | All 240 asserting prototype results, grouped, and the 22 reconciliation queries with results (SQLite only); plus prototype #4 (22 results, transfer unit snapshot) |
 
 ## Business structure (locations are DATA)
 

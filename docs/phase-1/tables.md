@@ -1102,7 +1102,9 @@ allows only forward moves** (see [workflows.md](workflows.md#6-stock-dispatch-an
 
 - A `BEFORE UPDATE OF status` trigger allows only `requested -> dispatched|cancelled` and `dispatched ->
 received|cancelled` (`bad_state` otherwise), refuses `dispatched` unless there is at least one item and
-  **every** item has `dispatched_qty_milli`, and refuses `received` unless every item has `received_qty_milli`
+  **every** item has `dispatched_qty_milli` (`transfer_incomplete`), refuses `dispatched` unless every item
+  also has its unit snapshot (`entered_unit_id`, `factor_num`, `factor_den`) populated
+  (`transfer_snapshot_missing`, see §9.4), and refuses `received` unless every item has `received_qty_milli`
   (`transfer_incomplete`).
 - Movements are created **by trigger from the item rows** when the status changes: on `dispatched`, per item a
   `transfer_dispatch` (`-dispatched`, from-location, `on_hand`) and a `transfer_transit_in` (`+dispatched`,
@@ -1116,28 +1118,58 @@ received|cancelled` (`bad_state` otherwise), refuses `dispatched` unless there i
   in-transit bucket of a received transfer returns to exactly zero.
 - Item quantity columns are write-once: `dispatched_qty_milli` can be set only while the transfer is
   `requested`, and `received/damaged/short` only while it is `dispatched`, each once
-  (`transfer_item_immutable`). Indexes: `(from_location_id, status)`, `(to_location_id, status)`,
+  (`transfer_item_immutable`). The unit snapshot columns (§9.4) are frozen once the transfer leaves
+  `requested`, by the same trigger. Indexes: `(from_location_id, status)`, `(to_location_id, status)`,
   partial `(status) WHERE status = 'dispatched'` (the "in transit" list).
 
 ### 9.4 `stock_transfer_items`
 
-| Column                     | Type | Rules                                                                                                                                                                                                                                                                                                                                                     |
-| -------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                       | ULID | PK                                                                                                                                                                                                                                                                                                                                                        |
-| `stock_transfer_id`        | TEXT | FK, NN                                                                                                                                                                                                                                                                                                                                                    |
-| `item_id`                  | TEXT | FK `items`, NN. `UNIQUE (stock_transfer_id, item_id)`                                                                                                                                                                                                                                                                                                     |
-| `requested_qty_milli`      | INT  | NN, `CHECK > 0` (base unit)                                                                                                                                                                                                                                                                                                                               |
-| `dispatched_qty_milli`     | INT  | set at dispatch, `CHECK > 0`. Defaults to the requested quantity but the dispatcher may change it.                                                                                                                                                                                                                                                        |
-| `entered_unit_id`          | TEXT | **FK `units`.** Unit snapshot for display of the dispatched quantity. The catalogue (section 12) lists this relationship as required. These snapshot columns are filled at dispatch, and this document does not say whether the column is nullable before dispatch: **open point**, to be fixed when the migration is written (do not assume either way). |
-| `factor_num`, `factor_den` | INT  | unit-conversion snapshot used with `entered_unit_id`                                                                                                                                                                                                                                                                                                      |
-| `received_qty_milli`       | INT  | good quantity accepted at the destination (`>= 0`), set at receipt                                                                                                                                                                                                                                                                                        |
-| `damaged_qty_milli`        | INT  | arrived damaged (`>= 0`)                                                                                                                                                                                                                                                                                                                                  |
-| `short_qty_milli`          | INT  | not received (`>= 0`)                                                                                                                                                                                                                                                                                                                                     |
-| `discrepancy_note`         | TEXT | required when damaged or short is non-zero                                                                                                                                                                                                                                                                                                                |
-| created_at, created_by     |      | NN                                                                                                                                                                                                                                                                                                                                                        |
+| Column                     | Type | Rules                                                                                                                                                                                                                                                                                     |
+| -------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                       | ULID | PK                                                                                                                                                                                                                                                                                        |
+| `stock_transfer_id`        | TEXT | FK, NN                                                                                                                                                                                                                                                                                    |
+| `item_id`                  | TEXT | FK `items`, NN. `UNIQUE (stock_transfer_id, item_id)`                                                                                                                                                                                                                                     |
+| `requested_qty_milli`      | INT  | NN, `CHECK > 0` (base unit)                                                                                                                                                                                                                                                               |
+| `dispatched_qty_milli`     | INT  | set at dispatch, `CHECK > 0`. Defaults to the requested quantity but the dispatcher may change it.                                                                                                                                                                                        |
+| `entered_unit_id`          | TEXT | **FK `units` (`ON DELETE RESTRICT`), nullable until dispatch.** Unit snapshot for display of the dispatched quantity. NULL while the transfer is `requested`; must be non-NULL at dispatch (see "Snapshot lifecycle" below). The foreign key is enforced whenever the column is non-NULL. |
+| `factor_num`, `factor_den` | INT  | Unit-conversion snapshot used with `entered_unit_id` (`1 entered unit = factor_num / factor_den base units`, as in §4.6). Nullable until dispatch; when non-NULL each is `CHECK > 0`.                                                                                                     |
+| `received_qty_milli`       | INT  | good quantity accepted at the destination (`>= 0`), set at receipt                                                                                                                                                                                                                        |
+| `damaged_qty_milli`        | INT  | arrived damaged (`>= 0`)                                                                                                                                                                                                                                                                  |
+| `short_qty_milli`          | INT  | not received (`>= 0`)                                                                                                                                                                                                                                                                     |
+| `discrepancy_note`         | TEXT | required when damaged or short is non-zero                                                                                                                                                                                                                                                |
+| created_at, created_by     |      | NN                                                                                                                                                                                                                                                                                        |
 
 `CHECK (received_qty_milli IS NULL OR received_qty_milli + damaged_qty_milli + short_qty_milli = dispatched_qty_milli)`:
 **every dispatched unit is accounted for as received, damaged or short.**
+
+**Snapshot lifecycle (`entered_unit_id`, `factor_num`, `factor_den`; documented design, closes the E-4 open point; SQLite scratch test only, D1 unverified).**
+A transfer line is created when the transfer is requested, but the unit snapshot is only meaningful once the
+dispatcher confirms the dispatched quantity. The columns therefore follow the same lifecycle as
+`dispatched_qty_milli`:
+
+1. **At request** (`status = 'requested'`): all three snapshot columns may be NULL. A requested transfer line
+   needs no snapshot.
+2. **All or none.** A named table `CHECK` (`ck_sti_snapshot_all_or_none`) requires the three columns to be
+   all NULL or all non-NULL, so a partial snapshot is refused at any time. When non-NULL, `factor_num > 0`
+   and `factor_den > 0`.
+3. **Foreign key.** `entered_unit_id` references `units (id)` (`ON DELETE RESTRICT`). A foreign key is not
+   checked while the column is NULL and is checked whenever it is non-NULL, so an unknown unit is refused
+   and a unit used by a line cannot be deleted.
+4. **Editable only while `requested`.** The snapshot may be set or corrected while the transfer is
+   `requested`.
+5. **At dispatch** the `BEFORE UPDATE OF status` trigger on `stock_transfers` refuses
+   `requested -> dispatched` (`transfer_snapshot_missing`) unless **every** line has `entered_unit_id`,
+   `factor_num` and `factor_den` non-NULL. It is checked together with the existing `transfer_incomplete`
+   rule (at least one line, every line has `dispatched_qty_milli`). A refused dispatch aborts the whole batch:
+   the transfer stays `requested` and no movement is written.
+6. **After dispatch** (any status other than `requested`, including `received` and `cancelled`) a change to
+   any of the three columns, including setting them back to NULL, is refused by the `BEFORE UPDATE`
+   trigger on `stock_transfer_items` (`transfer_item_immutable`).
+
+**What is not decided here.** Whether `factor_num` / `factor_den` must also equal the item's current
+`item_unit_conversions` entry at dispatch is **not specified** by this design, and so is not tested (the Worker
+may check it; it is not a database rule). Whether a **new** line may be inserted into a transfer that is
+already `dispatched` is not specified here either, and is untested for the snapshot columns.
 
 ---
 
@@ -1448,7 +1480,7 @@ more. A **nullable** foreign key makes the parent side optional (`0..1`).
 | `units`                     | `purchase_items`               | `entered_unit_id`              | required  | 1 : 0..*    |                                                                                                                                             |
 | `units`                     | `sale_items`                   | `entered_unit_id`              | required  | 1 : 0..*    |                                                                                                                                             |
 | `units`                     | `sale_return_items`            | `entered_unit_id`              | required  | 1 : 0..*    |                                                                                                                                             |
-| `units`                     | `stock_transfer_items`         | `entered_unit_id`              | required  | 1 : 0..*    |                                                                                                                                             |
+| `units`                     | `stock_transfer_items`         | `entered_unit_id`              | optional  | 0..1 : 0..* | nullable until dispatch, required at dispatch (`transfer_snapshot_missing`); enforced whenever non-NULL; frozen after dispatch (§9.4)       |
 | `users`                     | `audit_log`                    | `actor_user_id`                | optional  | 0..1 : 0..* |                                                                                                                                             |
 | `users`                     | `sessions`                     | `user_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
 | `users`                     | `user_locations`               | `user_id`                      | required  | 1 : 0..*    |                                                                                                                                             |

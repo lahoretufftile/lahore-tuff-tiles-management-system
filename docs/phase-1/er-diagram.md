@@ -20,6 +20,7 @@ foreign-key column. Notes on reading them:
   `stock_balances.last_movement_id` (`UNIQUE`, plus a composite foreign key so the movement belongs to the same
   location, item and bucket).
 - **`sales.receipt_payment_id` has no line in these diagrams (E-3).** It is `UNIQUE` and names the payment the seal creates, but it is not a declared foreign key, because the header exists before the payment does. It is therefore not one of the 104 relationships and is deliberately not drawn; the rationale, implications and safeguards are in [tables.md section 8.1](tables.md#81-sales). Only `customer_payments.walk_in_sale_id` (a declared foreign key) is drawn between a sale and its walk-in payment.
+- **`units |o--o{ stock_transfer_items`** (`entered_unit_id`) is drawn with the optional parent symbol because the column is nullable until dispatch; it is required at dispatch and frozen afterwards (tables.md §9.4). The relationship is unchanged; only its optionality symbol was corrected in the seventh commit. Diagram 5 shows the attribute only.
 - **Cash rows.** `customer_payments`, `supplier_payments`, `expenses` and `sale_returns` each relate to
   `cash_transactions` as `|o--o{`: the foreign key is nullable (parent optional) and a source may have
   **one original row plus at most one reversal row**; the partial unique indexes cover originals only, so the
@@ -112,7 +113,7 @@ erDiagram
     locations ||--o{ stock_transfers : "to_location_id"
     stock_transfers ||--|{ stock_transfer_items : "stock_transfer_id"
     items ||--o{ stock_transfer_items : "item_id"
-    units ||--o{ stock_transfer_items : "entered_unit_id"
+    units |o--o{ stock_transfer_items : "entered_unit_id"
     expense_categories |o--o{ expense_categories : "parent_id"
     expense_categories ||--o{ expenses : "category_id"
     locations ||--o{ expenses : "location_id"
@@ -269,6 +270,7 @@ erDiagram
         text stock_transfer_id FK
         text item_id FK
         int dispatched_qty_milli
+        text entered_unit_id FK "nullable until dispatch"
         int received_qty_milli
         int damaged_qty_milli
         int short_qty_milli
