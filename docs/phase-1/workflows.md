@@ -74,10 +74,10 @@ For `UPDATE ... WHERE status = <expected>` the guard must come **first**, becaus
 would otherwise silently succeed and the following ledger inserts would run anyway:
 
 ```sql
--- illustrative sketch (precondition guard)
+-- illustrative sketch (precondition guard; 'requested' is the real status a transfer is dispatched from)
 INSERT INTO batch_guard (label)
-SELECT 'bad_state' WHERE NOT EXISTS (SELECT 1 FROM stock_transfers WHERE id = ? AND status = 'draft');
-UPDATE stock_transfers SET status = 'dispatched' WHERE id = ? AND status = 'draft';
+SELECT 'bad_state' WHERE NOT EXISTS (SELECT 1 FROM stock_transfers WHERE id = ? AND status = 'requested');
+UPDATE stock_transfers SET status = 'dispatched' WHERE id = ? AND status = 'requested';
 -- ...ledger inserts...
 ```
 
@@ -109,39 +109,73 @@ precondition form is preferred. Both are shown working in [atomicity-demonstrati
    `duplicate_document`, ...). Because the error came from a rolled-back batch, the Worker knows
    nothing was posted and can safely show the message or retry with the same idempotency key.
 
+### Enforcement classes: what the database enforces and what the Worker must remember
+
+Not every rule here is enforced the same way, and the documents must not blur the difference.
+
+| Class | Mechanism                                                                          | Bypassed by a Worker that forgets?                |
+| ----- | ---------------------------------------------------------------------------------- | ------------------------------------------------- |
+| **A** | Constraint, unique index, foreign key, or trigger on the table that holds the data | **No.** Fires on every write path                 |
+| **B** | Guard statement in the posting batch (`batch_guard`)                               | **Yes.** A batch without the guard posts normally |
+| **C** | Reconciliation query                                                               | It prevents nothing; it reports drift             |
+
+Class A (tested in a SQLite prototype, see below): negative stock; balance equals ledger (insert, update and
+delete of `stock_balances`); counters equal the sum of their source rows; invoice and payment over-settlement;
+idempotency and number uniqueness; void dependencies; state machines; immutability; ledger rows equal their
+source rows (sale, purchase, production, transfer, reversal); walk-in payment bound to its sale; cash rows equal
+their payment.
+
+Class B (**only if the Worker includes the guard**): credit limit; walk-in sale paid at all; header totals equal
+the lines; at least one line; at least one production material row; return credit totals; precondition
+"expected status" guards for updates **not** already covered by a state-machine trigger.
+
+Class C: supplier balance identity; unpaid walk-in sales; batches without material rows; any drift in the
+counters or ledger.
+
+Where a rule is class B the documents say so, and the integrity audit lists each one. Nothing in class B is
+described as "enforced by the database".
+
 ### Why this prevents partial posting
 
-| Failure                                   | What fires (inside the batch)                     | Result                    |
-| ----------------------------------------- | ------------------------------------------------- | ------------------------- |
-| Oversell                                  | `CHECK (quantity_milli >= 0)` on `stock_balances` | Nothing posted            |
-| Double-click / retry                      | `UNIQUE (idempotency_key)`                        | Nothing posted, no gap    |
-| Credit limit exceeded                     | Postcondition guard                               | Nothing posted            |
-| Over-allocation of a payment              | `CHECK (unallocated_paisa BETWEEN 0 AND amount)`  | Nothing posted            |
-| Invoice over-settled by two payments      | `CHECK (paid + credited <= total)`                | Nothing posted            |
-| Void while allocations are active         | Void-dependency trigger                           | Nothing posted            |
-| Edit / delete of a posted row             | Immutability trigger                              | Nothing posted            |
-| Stale state (action repeated or raced)    | Precondition guard                                | Nothing posted            |
-| Spare-ID pool too short                   | `NOT NULL` on the new row's `id`                  | Nothing posted            |
-| Code writes `stock_balances` directly     | Balance-write trigger (must match a ledger row)   | Nothing posted            |
-| Two Operators sell the last unit together | D1 serialises writes; the second hits the `CHECK` | One sale, one clean error |
+| Failure                                   | What fires (inside the batch)                                   | Class | Run in prototype?                                     |
+| ----------------------------------------- | --------------------------------------------------------------- | ----- | ----------------------------------------------------- |
+| Oversell                                  | `CHECK (quantity_milli >= 0)` on `stock_balances`               | A     | Yes (#1 S2, race)                                     |
+| Double-click / retry                      | `UNIQUE (idempotency_key)`                                      | A     | Yes (#1 S3)                                           |
+| Over-allocation of a payment              | `CHECK (unallocated_paisa BETWEEN 0 AND amount)`                | A     | Yes (#1 P2, #2 S2)                                    |
+| Invoice over-settled by two payments      | `CHECK (paid + credited <= total)`                              | A     | Yes (#1 P3, #2 C8)                                    |
+| Counter written without its source rows   | `counter_forged` trigger on the counter's own table             | A     | Yes (#2 C1-C6)                                        |
+| Balance written outside the ledger        | Insert/update/delete triggers on `stock_balances`               | A     | Yes (#2 B1-B4)                                        |
+| Ledger row differing from its source row  | Exactness trigger on `stock_movements`                          | A     | Yes (#2 B5, T5, P2)                                   |
+| Void while allocations are active         | Void-dependency trigger                                         | A     | Yes (#1 V1, #2 S4-S5)                                 |
+| Edit / delete of a posted row             | Immutability trigger                                            | A     | Yes (#1 V3-V5, #2 P4)                                 |
+| Repeated state change                     | State-machine trigger (transfers); precondition guard otherwise | A / B | Yes (#1 T3-T6, #2 T3)                                 |
+| Spare-ID pool too short                   | `NOT NULL` on the new row's `id`                                | A     | Yes (#1 FIFO)                                         |
+| Walk-in payment to the wrong sale         | `walk_in_sale_id` + triggers + partial unique index             | A     | Yes (#2 W2-W5)                                        |
+| Credit limit exceeded                     | Postcondition guard                                             | **B** | Yes, with the guard (#1 S4)                           |
+| Walk-in sale never paid                   | Postcondition guard                                             | **B** | Yes: posts without guard (#2 W6), aborts with it (W7) |
+| Production batch with no material rows    | Postcondition guard                                             | **B** | Yes: same (#2 P3 / P3b)                               |
+| Two Operators sell the last unit together | D1 serialises writes; the second hits the `CHECK`               | A     | SQLite threads only (#1)                              |
 
-Every row of this table was run against a scratch SQLite emulation of D1 batch semantics; see
-[atomicity-demonstration.md](atomicity-demonstration.md).
+The prototypes ran on SQLite with an emulation of D1's batch behaviour. None of this was run on D1.
+See [atomicity-demonstration.md](atomicity-demonstration.md) for the output.
 
 ### Honest limitations
 
-- The database cannot force a client to use a batch. A caller using single statements could leave a
-  document without its ledger rows. Mitigations: auto-ledger triggers for 1:1 cases, postcondition
-  guards, the Worker being the only writer (no direct database access is given to anyone), and
-  reconciliation queries (stock balance = sum of movements; invoice paid = sum of active allocations;
-  payment unallocated = amount - allocations; cash row = payment).
-- "This row must also exist" cannot be a plain constraint in SQLite. It is either created by a trigger
-  (so it cannot be forgotten) or checked by a postcondition guard in the same batch.
-- Trigger-generated rows (for example voids creating reversal movements) cannot use time-ordered
-  ULIDs; they use a random 26-character hex id. This is a deviation from the ULID convention
-  (see owner-questions).
-- D1 behaviour was **not** executed against real D1 in this phase (no Cloudflare resource may be
-  created). The prototype used SQLite, and must be re-run on a local D1 emulator during implementation.
+- **The database cannot force a client to use a batch or to include a guard** (class B above). Mitigations:
+  the Worker is the only writer, tests per posting type, and reconciliation (class C). They reduce risk;
+  they are not database guarantees.
+- "This row must also exist" cannot be a plain constraint in SQLite. Where it matters the row is **created by a
+  trigger** from its source (sale issue, purchase receipt, production, transfer, cash rows for payments), so it
+  cannot be forgotten. Where it is still Worker-inserted (return restock, adjustments, opening stock) a missing
+  row is class B/C.
+- Trigger-generated rows (voids, transfer and production movements, walk-in allocations) cannot use
+  time-ordered ULIDs from the Worker; they use a random 26-character hex id (`randomblob`), a deviation from
+  the ULID convention (owner-questions Q-38).
+- The counter and balance checks recompute sums on each write; the cost on D1 at real volumes is unverified.
+- **Not verified on D1:** trigger firing order and nesting, how a `RAISE` message reaches the Worker, migrations
+  that contain trigger bodies, composite foreign keys under D1's foreign-key handling, and whether
+  trigger-fired statements count towards per-invocation limits. See the D1 table in
+  [integrity-audit.md](integrity-audit.md). Re-run the prototypes on a local D1 emulator before relying on any of it.
 
 D1 serialises writes, so two Operators posting at the same moment run one after the other; the second
 sees the first's committed stock, credit and numbers. The design relies on this plus the constraints,
@@ -172,42 +206,44 @@ not on application locks.
 
 ### Rules (enforced by the database unless noted)
 
-| #    | Rule                                                                                                                                                                                                                                                |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| M-1  | **Append-only.** Triggers reject `UPDATE` and `DELETE` on `stock_movements`.                                                                                                                                                                        |
-| M-2  | **Exactly one source.** A `CHECK` requires exactly one of the seven source columns. Every movement traces to one document line, and through it to a user and an audit row.                                                                          |
-| M-3  | **Type, sign and bucket agree.** A `CHECK` enforces the table above (e.g. `sale_issue` must be negative and `on_hand`).                                                                                                                             |
-| M-4  | **No double posting.** Partial unique indexes on `(source column, movement_type)` where `reverses_movement_id IS NULL` make it impossible for a line to issue stock twice.                                                                          |
-| M-5  | **Balances are derived by trigger.** An `AFTER INSERT` trigger applies each movement to `stock_balances`. Application code never writes balances.                                                                                                   |
-| M-6  | **Stock cannot go negative.** `stock_balances.quantity_milli >= 0` is a `CHECK`. A movement that would breach it aborts the batch — including two simultaneous sales of the last item.                                                              |
-| M-7  | **Reversal is exact.** A reversal row is created with `INSERT ... SELECT` as the negative of the original (same location, item, bucket, source) and `reverses_movement_id` set. `UNIQUE` on that column means a movement can be reversed only once. |
-| M-8  | **Location eligibility.** Movements are allowed only at a location that is `operational` and has `can_hold_stock` (and `can_produce` for production types).                                                                                         |
-| M-9  | **Base unit only.** Ledger quantities are always in the item's base unit; entered unit and factor are kept on the document line.                                                                                                                    |
-| M-10 | **Transit conservation.** For a received transfer item: `dispatched = received + damaged + short`, and the in-transit bucket for that transfer returns to zero (enforced by the line `CHECK` and the paired movements).                             |
-| M-11 | **Reconciliation.** For every `(location, item, bucket)`, `SUM(movements) = stock_balances.quantity_milli`. A scheduled check reports any difference (see [migration-plan-and-risks.md](migration-plan-and-risks.md)).                              |
+| #    | Rule                                                                                                                                                                                                                                                                                                            |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| M-1  | **Append-only.** Triggers reject `UPDATE` and `DELETE` on `stock_movements`.                                                                                                                                                                                                                                    |
+| M-2  | **Exactly one source.** A `CHECK` requires exactly one of the seven source columns. Every movement traces to one document line, and through it to a user and an audit row.                                                                                                                                      |
+| M-3  | **Type, sign, bucket, location, quantity and source agree.** A `CHECK` fixes sign and bucket per type; the exactness trigger (tables.md §11.1) fixes location, item and **exact quantity** against the source row.                                                                                              |
+| M-4  | **No double posting.** Partial unique indexes on `(source column, movement_type)` where `reverses_movement_id IS NULL` make it impossible for a line to issue stock twice.                                                                                                                                      |
+| M-5  | **Balances are the ledger sum.** The `AFTER INSERT` trigger writes the recomputed `SUM` for the key; `BEFORE INSERT/UPDATE/DELETE` triggers on `stock_balances` reject any value that is not that sum (tables.md §11.2). Code cannot create, change or remove stock outside the ledger.                         |
+| M-6  | **Stock cannot go negative.** `stock_balances.quantity_milli >= 0` is a `CHECK` and there is **no** setting to relax it (decision D-14). A movement that would breach it aborts the batch — including two simultaneous sales of the last item.                                                                  |
+| M-7  | **Reversal is exact.** A reversal row is created with `INSERT ... SELECT` as the negative of the original (same location, item, bucket, source) and `reverses_movement_id` set. `UNIQUE` on that column means a movement can be reversed only once.                                                             |
+| M-8  | **Location eligibility.** Movements are allowed only at a location that is `operational` and has `can_hold_stock` (and `can_produce` for production types).                                                                                                                                                     |
+| M-9  | **Base unit only.** Ledger quantities are always in the item's base unit; entered unit and factor are kept on the document line.                                                                                                                                                                                |
+| M-10 | **Transit conservation.** For a received transfer item: `dispatched = received + damaged + short` (line `CHECK`), the movements are created by trigger from those columns and must equal them (exactness trigger), each exactly once (unique index), so the in-transit bucket returns to zero (tables.md §9.3). |
+| M-11 | **Reconciliation.** For every `(location, item, bucket)`, `SUM(movements) = stock_balances.quantity_milli`. A scheduled check reports any difference (see [migration-plan-and-risks.md](migration-plan-and-risks.md)).                                                                                          |
 
-**Negative stock.** The proposal forbids it absolutely (M-6). SQLite cannot drop a `CHECK` later, so this
-choice is made now: if the owner wants to sell before stock is entered, the alternative is a trigger that
-consults a per-location setting instead of the `CHECK`. See [owner-questions.md](owner-questions.md).
+**Negative stock.** Forbidden absolutely (M-6, decision D-14). The earlier draft also listed an
+`allow_negative_stock` setting; that was a contradiction (a setting cannot disable a table `CHECK`) and has been
+removed. If the owner wants to sell before stock is entered (owner-questions Q-15, Q-40), the design would have
+to change: replace the `CHECK` with a trigger that reads a per-location setting, and accept that reconciliation
+then has to tolerate negative balances. That is not done in v1.
 
 **Dates.** `movement_date` is the business date; `created_at` is when it was entered. Backdating limits
 come from the `backdate_days_allowed` setting and are enforced by the API.
 
 ## 3. Production consumption rules
 
-| #    | Rule                                                                                                                                                                                                                                                                    |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P-1  | A batch happens at **one** location with `can_produce = 1`. It consumes raw materials **from that location's stock** and outputs finished product **to the same location**. Moving materials between units is a stock transfer.                                         |
-| P-2  | **Expected usage** = `recipe_items.qty_per_batch_milli × scale / 1000`, copied to `expected_qty_milli` when posting. Later recipe edits never change past batches (recipes are versioned and frozen on first use).                                                      |
-| P-3  | The Operator enters **actual usage** per material (default = expected). `actual` is the total taken from stock = **consumed + wastage**.                                                                                                                                |
-| P-4  | Posting writes, per material: `production_consume` of `actual − wastage` and `production_wastage` of `wastage` (zero-quantity rows are skipped). Both are negative on-hand movements.                                                                                   |
-| P-5  | Posting writes **one** `production_output` movement of the good output (+).                                                                                                                                                                                             |
-| P-6  | **Rejected finished pieces** (`rejected_output_milli`) are recorded on the batch for reporting but are **not** added to stock.                                                                                                                                          |
-| P-7  | **Variance** (`actual − expected`) is reported per batch and per material. Variance above the recipe's wastage allowance is **flagged**, not blocked (owner may want blocking).                                                                                         |
-| P-8  | **Insufficient materials** → the whole batch fails (M-6). Nothing is partially posted. The fix is to record the purchase, transfer or an Admin adjustment first.                                                                                                        |
-| P-9  | **Voiding a batch** reverses every consume, wastage and output movement. If the output has already been sold or transferred, reversing it would drive stock negative, the `CHECK` fails, and the void is refused until the downstream documents are voided or returned. |
-| P-10 | No work-in-progress or curing stage in this design: output is available the moment the batch is posted. (See owner questions.)                                                                                                                                          |
-| P-11 | No costing yet. `unit_cost_paisa` is reserved on movements so costing can be added without rebuilding the ledger.                                                                                                                                                       |
+| #    | Rule                                                                                                                                                                                                                                                                                    |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P-1  | A batch happens at **one** location with `can_produce = 1`. It consumes raw materials **from that location's stock** and outputs finished product **to the same location**. Moving materials between units is a stock transfer.                                                         |
+| P-2  | **Expected usage** = `recipe_items.qty_per_batch_milli × scale / 1000`, copied to `expected_qty_milli` when posting. Later recipe edits never change past batches (recipes are versioned and frozen on first use).                                                                      |
+| P-3  | The Operator enters **actual usage** per material (default = expected). `actual` is the total taken from stock = **consumed + wastage**.                                                                                                                                                |
+| P-4  | Posting writes, per material: `production_consume` of `actual − wastage` and `production_wastage` of `wastage` (zero-quantity rows are skipped). Both are negative on-hand movements.                                                                                                   |
+| P-5  | Posting writes **one** `production_output` movement of the good output (+). P-4 and P-5 movements are created **by trigger** from the batch and usage rows and must equal them (tables.md §7.4); a batch with no usage row is only caught by guard `production_no_materials` (class B). |
+| P-6  | **Rejected finished pieces** (`rejected_output_milli`) are recorded on the batch for reporting but are **not** added to stock.                                                                                                                                                          |
+| P-7  | **Variance** (`actual − expected`) is reported per batch and per material. Variance above the recipe's wastage allowance is **flagged**, not blocked (owner may want blocking).                                                                                                         |
+| P-8  | **Insufficient materials** → the whole batch fails (M-6). Nothing is partially posted. The fix is to record the purchase, transfer or an Admin adjustment first.                                                                                                                        |
+| P-9  | **Voiding a batch** reverses every consume, wastage and output movement. If the output has already been sold or transferred, reversing it would drive stock negative, the `CHECK` fails, and the void is refused until the downstream documents are voided or returned.                 |
+| P-10 | No work-in-progress or curing stage in this design: output is available the moment the batch is posted. (See owner questions.)                                                                                                                                                          |
+| P-11 | No costing yet. `unit_cost_paisa` is reserved on movements so costing can be added without rebuilding the ledger.                                                                                                                                                                       |
 
 ## 4. Sales and payment allocation rules
 
@@ -232,31 +268,32 @@ Statements in one batch (about 10–14, independent of line count):
 1. Allocate the document number.
 2. Insert `sales` (status `posted`, `paid_paisa = 0`).
 3. Insert all `sale_items` from the JSON parameter.
-4. Insert `sale_issue` stock movements from the lines (trigger updates balances; `CHECK` stops overselling).
+4. The `sale_issue` movements are created **by the `sale_items` insert trigger** (no separate statement); the balance trigger and the `CHECK` stop overselling.
 5. **Guard `total_mismatch`:** the header total must equal the sum of lines.
 6. **Guard `credit_limit_exceeded`:** if the sale leaves an unpaid amount, the customer must be
    `credit_allowed`, and their **balance across all locations after this sale** must not exceed
    `credit_limit_paisa` (when set). Because the sale row already exists in the batch, the check sees the
    true post-sale balance, and D1's serialised writes prevent two locations from both slipping under the limit.
-7. If money is received now: insert `customer_payments` (receiving location = selling location),
-   insert `payment_allocations` (`at_sale`), insert the `cash_transactions` row (`customer_receipt`).
-8. **Guard `walk_in_not_paid_in_full`:** if `customer_id IS NULL`, `paid_paisa` must equal `total_paisa`.
+7. If money is received now: insert `customer_payments` (receiving location = selling location). The
+   cash row is created by trigger; for a **walk-in** payment (`customer_id` NULL, `walk_in_sale_id` = this sale) the allocation is also created by trigger. For a customer sale, insert the `payment_allocations` row (`at_sale`).
+8. **Guard `walk_in_not_paid_in_full` (class B):** if `customer_id IS NULL`, `paid_paisa` must equal `total_paisa`. This is the only thing that forces a walk-in sale to be paid; a walk-in **payment** can only settle its own sale in full by class A triggers.
 9. Insert the `audit_log` row.
 
 ### 4.3 Allocation rules
 
-| #    | Rule                                                                                                                                                                                                                     |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A-1  | The **invoice stays with its selling location forever**. Payments never move an invoice.                                                                                                                                 |
-| A-2  | A payment is recorded at the **receiving location** (`customer_payments.location_id`) and its cash lands in a cash account of that same location (composite foreign key).                                                |
-| A-3  | An allocation may link a payment to an invoice at **any** location, provided both belong to the **same customer** and are `posted`.                                                                                      |
-| A-4  | `amount_paisa` of all active allocations of a payment ≤ the payment amount; of an invoice ≤ its total. Both are `CHECK`s on trigger-maintained counters, so concurrent payments cannot over-settle an invoice.           |
-| A-5  | **Default allocation = oldest invoice first** (by `sale_date`, then `id`), across all the customer's locations, computed **inside the batch** so it uses the invoices' state at the moment of posting. Mode `auto_fifo`. |
-| A-6  | An Operator **never sees** other locations' invoice details. FIFO runs server-side; the Operator sees only the customer's total balance and the amounts applied.                                                         |
-| A-7  | Manual allocation (`allocation_mode = 'manual'`) needs the permission `payments.allocate_manual`. An Operator may choose only among invoices **of their assigned locations**; Admin may choose any.                      |
-| A-8  | Any amount not allocated stays in `unallocated_paisa` = **customer credit on account**, and automatically reduces the customer's balance. Later invoices can be settled from it by an allocation (no new cash movement). |
-| A-9  | Allocation rows are append-only. Undoing one sets `status = 'reversed'` (with who, when, why); counters move back. Active-only unique index prevents duplicates.                                                         |
-| A-10 | A cheque is recorded when received, with `method = 'cheque'` and its number. If it bounces, the payment is **voided** (reversing cash and allocations) with a reason. No separate clearing state in this design.         |
+| #    | Rule                                                                                                                                                                                                                                                                                                               |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A-1  | The **invoice stays with its selling location forever**. Payments never move an invoice.                                                                                                                                                                                                                           |
+| A-2  | A payment is recorded at the **receiving location** (`customer_payments.location_id`) and its cash lands in a cash account of that same location (composite foreign key).                                                                                                                                          |
+| A-3  | An allocation may link a payment to an invoice at **any** location, provided both belong to the **same customer** and are `posted`.                                                                                                                                                                                |
+| A-4  | `amount_paisa` of all active allocations of a payment ≤ the payment amount; of an invoice ≤ its total. Both are `CHECK`s on trigger-maintained counters, so concurrent payments cannot over-settle an invoice.                                                                                                     |
+| A-5  | **Default allocation = oldest invoice first** (by `sale_date`, then `id`), across all the customer's locations, computed **inside the batch** so it uses the invoices' state at the moment of posting. Mode `auto_fifo`.                                                                                           |
+| A-6  | An Operator **never sees** other locations' invoice details. FIFO runs server-side; the Operator sees only the customer's total balance and the amounts applied.                                                                                                                                                   |
+| A-7  | Manual allocation (`allocation_mode = 'manual'`) needs the permission `payments.allocate_manual`. An Operator may choose only among invoices **of their assigned locations**; Admin may choose any.                                                                                                                |
+| A-8  | Any amount not allocated stays in `unallocated_paisa` = **customer credit on account**, and automatically reduces the customer's balance. Later invoices can be settled from it by an allocation (no new cash movement).                                                                                           |
+| A-9  | Allocation rows are append-only. Undoing one sets `status = 'reversed'` (with who, when, why); counters move back. Active-only unique index prevents duplicates.                                                                                                                                                   |
+| A-10 | A cheque is recorded when received, with `method = 'cheque'` and its number. If it bounces, the payment is **voided** (reversing cash and allocations) with a reason. No separate clearing state in this design.                                                                                                   |
+| A-11 | **Walk-in payment.** It names its sale (`walk_in_sale_id`), must equal that sale's total at the same location, creates its single allocation by trigger, and cannot be allocated anywhere else. Counters (`paid`, `unallocated`) cannot be written except through allocation rows (`counter_forged`). All class A. |
 
 Sketch of the in-batch FIFO allocation (illustrative; row IDs come from the pre-generated ULID pool):
 
@@ -369,6 +406,7 @@ Rules:
   double-click or two people acting at once therefore fail inside the batch: a zero-row
   `UPDATE ... WHERE status = <expected>` alone would **not** fail, which is why the guard is mandatory
   (shown in the prototype as the "naive" versus "guarded" dispatch).
+- **Ledger rows come from the item rows, not from the Worker.** Dispatch, receive and cancel create their movements by trigger from `stock_transfer_items`; the exactness trigger and unique index make a missing, extra or different movement impossible (class A; tables.md §9.3; prototype #2 T1-T9).
 - **Conservation:** stock is never created or lost silently. A shortage or damage is a recorded ledger row.
   What happens to damaged goods that physically arrived (written off vs kept as damaged stock) is an
   open owner decision; the proposal writes them off.
@@ -377,13 +415,13 @@ Rules:
 
 ## 7. Other posting workflows (same pattern as §1)
 
-| Workflow             | Ledger and counter effects                                                                                                                                               | Guards (besides constraints)                                |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
-| **Purchase**         | `purchase_receipt` movements at the receiving location. Optional payment at the same time = supplier payment + allocation + cash row in the same batch.                  | header total = sum of lines; duplicate supplier invoice no. |
-| **Supplier payment** | Cash row (negative) at the paying location; allocations to purchases or left unallocated (supplier credit).                                                              | allocation ≤ outstanding; supplier matches                  |
-| **Expense**          | One negative cash row at the expense location.                                                                                                                           | cash account belongs to the location                        |
-| **Stock adjustment** | `adjustment_in` / `adjustment_out` / `opening_balance` movements. Count corrections store the system quantity at count time.                                             | non-zero delta; reason ≥ 5 chars                            |
-| **Opening balances** | Stock: opening adjustment. Customers/suppliers: an `opening_balance` sale/purchase with no lines. Cash: an `opening_balance` cash transaction. All audited and voidable. | one opening stock adjustment per location                   |
-| **Void (any)**       | One-way `posted → void` with who/when/why; reversal rows for movements and cash; counters restored by triggers.                                                          | no active dependants (e.g. returns); void reason ≥ 5 chars  |
+| Workflow             | Ledger and counter effects                                                                                                                                                      | Guards (besides constraints)                                          |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| **Purchase**         | `purchase_receipt` movements at the receiving location. Optional payment at the same time = supplier payment + allocation + cash row in the same batch.                         | header total = sum of lines; duplicate supplier invoice no.           |
+| **Supplier payment** | Cash row (negative) created by trigger at the paying location; allocations to purchases or left unallocated (supplier credit). Counters protected by `counter_forged` triggers. | class A: allocation ≤ outstanding (CHECK), supplier matches (trigger) |
+| **Expense**          | One negative cash row at the expense location.                                                                                                                                  | cash account belongs to the location                                  |
+| **Stock adjustment** | `adjustment_in` / `adjustment_out` / `opening_balance` movements. Count corrections store the system quantity at count time.                                                    | non-zero delta; reason ≥ 5 chars                                      |
+| **Opening balances** | Stock: opening adjustment. Customers/suppliers: an `opening_balance` sale/purchase with no lines. Cash: an `opening_balance` cash transaction. All audited and voidable.        | one opening stock adjustment per location                             |
+| **Void (any)**       | One-way `posted → void` with who/when/why; reversal rows for movements and cash; counters restored by triggers.                                                                 | no active dependants (e.g. returns); void reason ≥ 5 chars            |
 
 Void dependency rules, who may void, and time windows are in [access-and-audit.md](access-and-audit.md#audit-and-reversal-design).

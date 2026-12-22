@@ -5,7 +5,7 @@
 `|{` one or many.
 
 **How these were produced and checked.** Every relationship line is generated from the foreign-key
-catalogue in [tables.md §12](tables.md#12-foreign-key-catalogue-and-cardinality) (103 relationships) and was
+catalogue in [tables.md §12](tables.md#12-foreign-key-catalogue-and-cardinality) (104 relationships) and was
 compared mechanically: the overview contains every catalogue entry exactly once, no relationship that is
 not in the catalogue, and the same optionality and cardinality symbols. Each line is labelled with the
 foreign-key column. Notes on reading them:
@@ -14,8 +14,15 @@ foreign-key column. Notes on reading them:
   nullable one (the child may have no parent).
 - `||--|{` marks a line table whose "at least one line" rule is enforced by a **guard**, not structurally.
   Sales and purchases use `o{` because an `opening_balance` document has no lines.
-- `||--o|` / `|o--o|` mark one-to-one links: a subtype row (`products`, `raw_materials`), the single
-  return-credit payment of a return, a reversal pair, and the `last_movement_id` of a stock balance.
+- `||--o|` / `|o--o|` mark one-to-one links **backed by a declared unique constraint or index**: a subtype
+  row (`products`, `raw_materials`: the primary key), the single return-credit payment of a return and the single
+  payment of a walk-in sale (partial unique indexes), a reversal pair (`UNIQUE` on the `reverses_*` column), and
+  `stock_balances.last_movement_id` (`UNIQUE`, plus a composite foreign key so the movement belongs to the same
+  location, item and bucket).
+- **Cash rows.** `customer_payments`, `supplier_payments`, `expenses` and `sale_returns` each relate to
+  `cash_transactions` as `|o--o{`: the foreign key is nullable (parent optional) and a source may have
+  **one original row plus at most one reversal row**; the partial unique indexes cover originals only, so the
+  child side is shown as many with that limit in the label. Mermaid cannot draw "at most two".
 - A **composite** foreign key `(cash_account_id, location_id)` is shown as the `cash_accounts` edge,
   labelled "composite with location_id"; the `locations` edge of the same document is drawn separately.
 - Audit-column links to `users` (`created_by`, `updated_by`, `voided_by`, ...) are omitted everywhere; they
@@ -59,7 +66,7 @@ erDiagram
     units ||--o{ purchase_items : "entered_unit_id"
     suppliers ||--o{ supplier_payments : "supplier_id"
     locations ||--o{ supplier_payments : "location_id"
-    cash_accounts ||--o{ supplier_payments : "cash_account_id (composite with location_id)"
+    cash_accounts ||--o{ supplier_payments : "cash_account_id (composite)"
     supplier_payments |o--o{ supplier_payments : "replaces_id"
     supplier_payments ||--o{ supplier_payment_allocations : "supplier_payment_id"
     purchases ||--o{ supplier_payment_allocations : "purchase_id"
@@ -81,15 +88,16 @@ erDiagram
     units ||--o{ sale_items : "entered_unit_id"
     customers |o--o{ customer_payments : "customer_id"
     locations ||--o{ customer_payments : "location_id"
-    cash_accounts |o--o{ customer_payments : "cash_account_id (composite with location_id)"
-    sale_returns |o--o| customer_payments : "sale_return_id"
+    cash_accounts |o--o{ customer_payments : "cash_account_id (composite)"
+    sale_returns |o--o| customer_payments : "sale_return_id (partial UNIQUE)"
+    sales |o--o| customer_payments : "walk_in_sale_id (partial UNIQUE)"
     customer_payments |o--o{ customer_payments : "replaces_id"
     customer_payments ||--o{ payment_allocations : "customer_payment_id"
     sales ||--o{ payment_allocations : "sale_id"
     sales ||--o{ sale_returns : "sale_id"
     customers |o--o{ sale_returns : "customer_id"
     locations ||--o{ sale_returns : "location_id"
-    cash_accounts |o--o{ sale_returns : "refund_cash_account_id (composite with location_id)"
+    cash_accounts |o--o{ sale_returns : "refund_cash_account_id (composite)"
     sale_returns |o--o{ sale_returns : "replaces_id"
     sale_returns ||--|{ sale_return_items : "sale_return_id"
     sale_items ||--o{ sale_return_items : "sale_item_id"
@@ -107,7 +115,7 @@ erDiagram
     expense_categories |o--o{ expense_categories : "parent_id"
     expense_categories ||--o{ expenses : "category_id"
     locations ||--o{ expenses : "location_id"
-    cash_accounts ||--o{ expenses : "cash_account_id (composite with location_id)"
+    cash_accounts ||--o{ expenses : "cash_account_id (composite)"
     expenses |o--o{ expenses : "replaces_id"
     locations ||--o{ stock_movements : "location_id"
     items ||--o{ stock_movements : "item_id"
@@ -118,17 +126,17 @@ erDiagram
     production_material_usage |o--o{ stock_movements : "production_material_usage_id"
     stock_transfer_items |o--o{ stock_movements : "stock_transfer_item_id"
     stock_adjustment_items |o--o{ stock_movements : "stock_adjustment_item_id"
-    stock_movements |o--o| stock_movements : "reverses_movement_id"
+    stock_movements |o--o| stock_movements : "reverses_movement_id (UNIQUE)"
     locations ||--o{ stock_balances : "location_id"
     items ||--o{ stock_balances : "item_id"
-    stock_movements ||--o| stock_balances : "last_movement_id"
+    stock_movements ||--o| stock_balances : "last_movement_id (composite) (composite, UNIQUE)"
     locations ||--o{ cash_transactions : "location_id"
-    cash_accounts ||--o{ cash_transactions : "cash_account_id (composite with location_id)"
-    customer_payments |o--o{ cash_transactions : "customer_payment_id"
-    supplier_payments |o--o{ cash_transactions : "supplier_payment_id"
-    expenses |o--o{ cash_transactions : "expense_id"
-    sale_returns |o--o{ cash_transactions : "sale_return_id"
-    cash_transactions |o--o| cash_transactions : "reverses_transaction_id"
+    cash_accounts ||--o{ cash_transactions : "cash_account_id (composite)"
+    customer_payments |o--o{ cash_transactions : "customer_payment_id (1 original + max 1 reversal)"
+    supplier_payments |o--o{ cash_transactions : "supplier_payment_id (1 original + max 1 reversal)"
+    expenses |o--o{ cash_transactions : "expense_id (1 original + max 1 reversal)"
+    sale_returns |o--o{ cash_transactions : "sale_return_id (1 original + max 1 reversal)"
+    cash_transactions |o--o| cash_transactions : "reverses_transaction_id (UNIQUE)"
 ```
 
 `batch_guard` is a technical table with no relationships (it is the 45th table, so the diagram shows 44).
@@ -147,21 +155,22 @@ erDiagram
     sales ||--o{ sale_items : "sale_id"
     customers |o--o{ customer_payments : "customer_id"
     locations ||--o{ customer_payments : "location_id"
-    cash_accounts |o--o{ customer_payments : "cash_account_id (composite with location_id)"
-    sale_returns |o--o| customer_payments : "sale_return_id"
+    cash_accounts |o--o{ customer_payments : "cash_account_id (composite)"
+    sale_returns |o--o| customer_payments : "sale_return_id (partial UNIQUE)"
+    sales |o--o| customer_payments : "walk_in_sale_id (partial UNIQUE)"
     customer_payments |o--o{ customer_payments : "replaces_id"
     customer_payments ||--o{ payment_allocations : "customer_payment_id"
     sales ||--o{ payment_allocations : "sale_id"
     sales ||--o{ sale_returns : "sale_id"
     customers |o--o{ sale_returns : "customer_id"
     locations ||--o{ sale_returns : "location_id"
-    cash_accounts |o--o{ sale_returns : "refund_cash_account_id (composite with location_id)"
+    cash_accounts |o--o{ sale_returns : "refund_cash_account_id (composite)"
     sale_returns |o--o{ sale_returns : "replaces_id"
     locations ||--o{ cash_transactions : "location_id"
-    cash_accounts ||--o{ cash_transactions : "cash_account_id (composite with location_id)"
-    customer_payments |o--o{ cash_transactions : "customer_payment_id"
-    sale_returns |o--o{ cash_transactions : "sale_return_id"
-    cash_transactions |o--o| cash_transactions : "reverses_transaction_id"
+    cash_accounts ||--o{ cash_transactions : "cash_account_id (composite)"
+    customer_payments |o--o{ cash_transactions : "customer_payment_id (1 original + max 1 reversal)"
+    sale_returns |o--o{ cash_transactions : "sale_return_id (1 original + max 1 reversal)"
+    cash_transactions |o--o| cash_transactions : "reverses_transaction_id (UNIQUE)"
 
     sales {
         text id PK
@@ -224,10 +233,10 @@ erDiagram
     production_material_usage |o--o{ stock_movements : "production_material_usage_id"
     stock_transfer_items |o--o{ stock_movements : "stock_transfer_item_id"
     stock_adjustment_items |o--o{ stock_movements : "stock_adjustment_item_id"
-    stock_movements |o--o| stock_movements : "reverses_movement_id"
+    stock_movements |o--o| stock_movements : "reverses_movement_id (UNIQUE)"
     locations ||--o{ stock_balances : "location_id"
     items ||--o{ stock_balances : "item_id"
-    stock_movements ||--o| stock_balances : "last_movement_id"
+    stock_movements ||--o| stock_balances : "last_movement_id (composite) (composite, UNIQUE)"
 
     stock_movements {
         text id PK
@@ -275,7 +284,7 @@ erDiagram
     raw_materials ||--o{ purchase_items : "item_id"
     suppliers ||--o{ supplier_payments : "supplier_id"
     locations ||--o{ supplier_payments : "location_id"
-    cash_accounts ||--o{ supplier_payments : "cash_account_id (composite with location_id)"
+    cash_accounts ||--o{ supplier_payments : "cash_account_id (composite)"
     supplier_payments |o--o{ supplier_payments : "replaces_id"
     supplier_payments ||--o{ supplier_payment_allocations : "supplier_payment_id"
     purchases ||--o{ supplier_payment_allocations : "purchase_id"
@@ -292,7 +301,11 @@ erDiagram
     purchase_items |o--o{ stock_movements : "purchase_item_id"
     production_batches |o--o{ stock_movements : "production_batch_id"
     production_material_usage |o--o{ stock_movements : "production_material_usage_id"
-    stock_movements |o--o| stock_movements : "reverses_movement_id"
+    stock_movements |o--o| stock_movements : "reverses_movement_id (UNIQUE)"
+    locations ||--o{ cash_transactions : "location_id"
+    cash_accounts ||--o{ cash_transactions : "cash_account_id (composite)"
+    supplier_payments |o--o{ cash_transactions : "supplier_payment_id (1 original + max 1 reversal)"
+    cash_transactions |o--o| cash_transactions : "reverses_transaction_id (UNIQUE)"
 ```
 
 ## 5. Access model

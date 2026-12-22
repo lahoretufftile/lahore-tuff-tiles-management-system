@@ -88,6 +88,9 @@ Inventory documents (4), Expenses (2), Ledgers (3).
 | D-10 | A walk-in sale is a sale with `customer_id = NULL` and must be paid in full at posting                        | Confirmed rule; no fake customer records                                                 |
 | D-11 | Opening balances are ordinary documents (`opening_balance` types), not special-case data                      | Audited, reversible, reportable                                                          |
 | D-12 | A nullable `unit_cost_paisa` is reserved on stock movements                                                   | Costing can be added later without rebuilding the ledger (SQLite `ALTER` is limited)     |
+| D-13 | Every trigger-maintained counter is validated against the sum of its source rows (`counter_forged`)           | Counters cannot be forged independently of allocation and return rows                    |
+| D-14 | Stock can never be negative in v1; there is no `allow_negative_stock` setting                                 | A setting cannot override a table `CHECK`; Q-40 if the owner wants otherwise             |
+| D-15 | Ledger rows for sales, purchases, production and transfers are created by triggers from their source rows     | A missing or different movement is structurally impossible; class A                      |
 
 ## Superseded Phase 0 statements
 

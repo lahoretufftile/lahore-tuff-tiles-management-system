@@ -19,6 +19,42 @@ enforced in D1.
 | Text         | UTF-8, so Urdu names work. Names that must be unique use `COLLATE NOCASE`.                                                                                                                                                                                                                                                                                                                  |
 | Per-location | `location_id` is `NOT NULL` on every location-owned record; `NULL` only where documented as "global".                                                                                                                                                                                                                                                                                       |
 
+### Enforcement classes (used throughout these documents)
+
+| Class | Meaning                                                                                                             | Can the Worker bypass it?                                                                 |
+| ----- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| **A** | A constraint, unique index, foreign key or **trigger on the table that holds the data** (fires on every write path) | No, short of changing the schema                                                          |
+| **B** | A **guard statement** in the posting batch (`batch_guard`). Protects only batches that include it                   | **Yes**: a batch that omits the guard posts normally. Covered by tests and reconciliation |
+| **C** | A **reconciliation query** that reports drift after the fact                                                        | It prevents nothing; it detects                                                           |
+
+Every rule below is class A unless it says "guard" (class B) or "reconciliation" (class C).
+
+### Counter integrity (applies to every trigger-maintained counter)
+
+A counter such as `sales.paid_paisa` is a cache of a sum over source rows. To stop it being written
+independently of those rows, **every counter has two triggers on its own table**:
+
+- `BEFORE INSERT`: the counter must be at its initial value (`0`, or `= amount` for an `unallocated_paisa`).
+- `BEFORE UPDATE OF <counter>`: the new value must **equal the value derived from the source rows** at that
+  moment, otherwise `RAISE(ABORT, 'counter_forged')`.
+
+| Counter                               | Must equal                                                                                    |
+| ------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `sales.paid_paisa`                    | `SUM(payment_allocations.amount_paisa WHERE sale_id = id AND status = 'active')`              |
+| `sales.credited_paisa`                | `SUM(sale_returns.credit_to_invoice_paisa WHERE sale_id = id AND status = 'posted')`          |
+| `customer_payments.unallocated_paisa` | `amount_paisa - SUM(active allocations of the payment)`                                       |
+| `purchases.paid_paisa`                | `SUM(supplier_payment_allocations.amount_paisa WHERE purchase_id = id AND status = 'active')` |
+| `supplier_payments.unallocated_paisa` | `amount_paisa - SUM(active supplier allocations of the payment)`                              |
+| `sale_items.returned_base_qty_milli`  | `SUM(sale_return_items.base_qty_milli)` over **posted** returns of the line                   |
+| `sale_items.returned_credit_paisa`    | `SUM(sale_return_items.line_credit_paisa)` over **posted** returns of the line                |
+
+The allocation and return triggers still do the arithmetic (`paid = paid + amount`); the guard trigger then
+checks the result against the sums, so a forged value, a replayed update, or an update whose source row
+does not exist is rejected. The `CHECK`s (`paid + credited <= total`, `0 <= unallocated <= amount`)
+remain as the second line of defence. Cost: one indexed `SUM` per counter write. Prototype-tested
+(demo #2, C1-C10) for sales, customer payments, purchases and supplier payments; the `sale_items.returned_*`
+rows are **specified only**; nothing is tested on D1.
+
 ### Column shorthands used below
 
 | Shorthand                               | Expands to                                                                                                                                                                                                                                                                       |
@@ -246,8 +282,15 @@ Indexes: unique `token_hash`; `(user_id, expires_at)`. Expired rows can be purge
 
 Unique expression index `(setting_key, ifnull(location_id, ''))`.
 Proposed keys: `company_name`, `currency` (`PKR`), `timezone` (`Asia/Karachi`), `fiscal_year_start_month` (7),
-`allow_negative_stock`, `discounts_enabled`, `credit_limit_mode` (`block`/`warn`), `backdate_days_allowed`,
+`discounts_enabled`, `credit_limit_mode` (`block`/`warn`), `backdate_days_allowed`,
 `transfer_receive_overdue_days`, `invoice_footer_text`, `thermal_printer_width_mm`, `default_language`.
+There is deliberately **no** `allow_negative_stock` setting: stock can never go negative in v1
+(`CHECK (quantity_milli >= 0)` on `stock_balances`, decision D-14). A table `CHECK` cannot be switched off by
+a setting, so offering one would have been a contradiction. If the owner later wants to sell before stock is
+entered, that is a schema change (owner-questions Q-15 / Q-40), not a setting.
+Settings that are **advisory to the Worker** (`backdate_days_allowed`, `discounts_enabled`,
+`credit_limit_mode`) are not database-enforced unless a guard reads them; see
+[integrity-audit.md](integrity-audit.md) class B.
 
 ### 3.10 `document_sequences`
 
@@ -298,8 +341,16 @@ A table nobody can successfully insert into. It lets a batch abort with a readab
 | ------- | ---- | --------------------------------------------- |
 | `label` | TEXT | NN. The reason, e.g. `credit_limit_exceeded`. |
 
-Trigger `BEFORE INSERT`: `RAISE(ABORT, NEW.label)`. A guard statement inserts a row only when a rule is
-violated, so the trigger aborts and rolls back the entire batch.
+**One `BEFORE INSERT` trigger per label**, each with a **literal** message, for example
+`CREATE TRIGGER ... BEFORE INSERT ON batch_guard WHEN NEW.label = 'credit_limit_exceeded' BEGIN SELECT
+RAISE(ABORT, 'credit_limit_exceeded'); END`. (`RAISE(ABORT, NEW.label)` is **not** used: an expression as the
+message is not guaranteed on D1's SQLite build; this is unverified, see integrity-audit.md.) A guard statement
+inserts a row only when a rule is violated, so the trigger aborts and rolls back the entire batch.
+The table never holds rows.
+
+**A guard protects only a batch that contains it.** The database cannot force the Worker to send a guard
+statement, so every rule enforced **only** by a guard is "class B" and is listed as such in
+[integrity-audit.md](integrity-audit.md). It is never described as unconditional database enforcement.
 
 ---
 
@@ -480,19 +531,19 @@ belongs to its own location).
 
 ### 6.1 `purchases`
 
-| Column                                            | Type | Rules                                                                                                 |
-| ------------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------- |
-| `id`                                              | ULID | PK                                                                                                    |
-| `location_id`                                     | TEXT | FK `locations`, NN — the **receiving** location                                                       |
-| `doc_no`                                          | TEXT | NN, `UNIQUE`                                                                                          |
-| `purchase_type`                                   | TEXT | NN, default `'purchase'`, `CHECK IN ('purchase','opening_balance')`                                   |
-| `supplier_id`                                     | TEXT | FK `suppliers`, NN                                                                                    |
-| `supplier_invoice_no`                             | TEXT | supplier's own reference                                                                              |
-| `purchase_date`                                   | DATE | NN                                                                                                    |
-| `subtotal_paisa`, `discount_paisa`, `total_paisa` | INT  | NN, `>= 0`; `CHECK (total = subtotal - discount)`                                                     |
-| `paid_paisa`                                      | INT  | NN, default 0. Maintained by trigger from allocations. `CHECK (paid_paisa BETWEEN 0 AND total_paisa)` |
-| `notes`                                           | TEXT |                                                                                                       |
-| +IDEM, +P, +V                                     |      |                                                                                                       |
+| Column                                            | Type | Rules                                                                                                        |
+| ------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------ |
+| `id`                                              | ULID | PK                                                                                                           |
+| `location_id`                                     | TEXT | FK `locations`, NN — the **receiving** location                                                              |
+| `doc_no`                                          | TEXT | NN, `UNIQUE`                                                                                                 |
+| `purchase_type`                                   | TEXT | NN, default `'purchase'`, `CHECK IN ('purchase','opening_balance')`                                          |
+| `supplier_id`                                     | TEXT | FK `suppliers`, NN                                                                                           |
+| `supplier_invoice_no`                             | TEXT | supplier's own reference                                                                                     |
+| `purchase_date`                                   | DATE | NN                                                                                                           |
+| `subtotal_paisa`, `discount_paisa`, `total_paisa` | INT  | NN, `>= 0`; `CHECK (total = subtotal - discount)`                                                            |
+| `paid_paisa`                                      | INT  | NN, default 0. Trigger-maintained and counter-protected (§1). `CHECK (paid_paisa BETWEEN 0 AND total_paisa)` |
+| `notes`                                           | TEXT |                                                                                                              |
+| +IDEM, +P, +V                                     |      |                                                                                                              |
 
 Indexes: `(supplier_id, purchase_date)`, `(location_id, purchase_date)`, partial unique
 `(supplier_id, supplier_invoice_no) WHERE supplier_invoice_no IS NOT NULL AND status = 'posted'`
@@ -518,22 +569,27 @@ Buying finished goods for resale is **not** supported (raw materials only) — s
 
 ### 6.3 `supplier_payments`
 
-| Column              | Type | Rules                                                                                 |
-| ------------------- | ---- | ------------------------------------------------------------------------------------- |
-| `id`                | ULID | PK                                                                                    |
-| `location_id`       | TEXT | FK `locations`, NN — the location **paying** out                                      |
-| `doc_no`            | TEXT | NN, `UNIQUE`                                                                          |
-| `supplier_id`       | TEXT | FK `suppliers`, NN                                                                    |
-| `payment_date`      | DATE | NN                                                                                    |
-| `amount_paisa`      | INT  | NN, `CHECK > 0`                                                                       |
-| `unallocated_paisa` | INT  | NN, `CHECK (unallocated_paisa BETWEEN 0 AND amount_paisa)`. Trigger-maintained.       |
-| `method`            | TEXT | NN, `CHECK IN ('cash','bank_transfer','cheque','mobile_wallet')`                      |
-| `cash_account_id`   | TEXT | NN; composite FK `(cash_account_id, location_id)` → `cash_accounts (id, location_id)` |
-| `reference_no`      | TEXT |                                                                                       |
-| `notes`             | TEXT |                                                                                       |
-| +IDEM, +P, +V       |      |                                                                                       |
+| Column              | Type | Rules                                                                                                      |
+| ------------------- | ---- | ---------------------------------------------------------------------------------------------------------- |
+| `id`                | ULID | PK                                                                                                         |
+| `location_id`       | TEXT | FK `locations`, NN — the location **paying** out                                                           |
+| `doc_no`            | TEXT | NN, `UNIQUE`                                                                                               |
+| `supplier_id`       | TEXT | FK `suppliers`, NN                                                                                         |
+| `payment_date`      | DATE | NN                                                                                                         |
+| `amount_paisa`      | INT  | NN, `CHECK > 0`                                                                                            |
+| `unallocated_paisa` | INT  | NN, `CHECK (unallocated_paisa BETWEEN 0 AND amount_paisa)`. Trigger-maintained and counter-protected (§1). |
+| `method`            | TEXT | NN, `CHECK IN ('cash','bank_transfer','cheque','mobile_wallet')`                                           |
+| `cash_account_id`   | TEXT | NN; composite FK `(cash_account_id, location_id)` → `cash_accounts (id, location_id)`                      |
+| `reference_no`      | TEXT |                                                                                                            |
+| `notes`             | TEXT |                                                                                                            |
+| +IDEM, +P, +V       |      |                                                                                                            |
 
 Indexes: `(supplier_id, payment_date)`, `(location_id, payment_date)`, `(cash_account_id)`.
+Triggers (class A): `AFTER INSERT` creates the `cash_transactions` row (id = payment id, `txn_type =
+'supplier_payment'`, `-amount_paisa`, same account and location); `BEFORE UPDATE OF status` refuses a void
+while any active allocation exists (`void_blocked_active_allocations`) and refuses any status change except
+`posted -> void` (`bad_state`); `AFTER UPDATE OF status` writes the exact negative cash reversal row.
+`unallocated_paisa` is counter-protected (§1). Prototype-tested in demo #2 (S1-S9).
 
 ### 6.4 `supplier_payment_allocations`
 
@@ -555,9 +611,14 @@ back). Both documents must be `posted` and the supplier equal (trigger). A suppl
 (`-amount_paisa`, same account and location) is created by the same auto-ledger rule as a customer
 payment. **Voiding** a purchase is refused by trigger while it has an active allocation; voiding a
 supplier payment requires its allocations to be reversed first, in the same batch.
-**Supplier balance** is derived, never stored: `sum(total_paisa of posted purchases) - sum(amount_paisa of
-posted supplier payments)` for the supplier, equivalently the outstanding of open purchases minus unallocated
-payment credit.
+**Supplier balance** is derived, never stored: `SUM(total_paisa of posted purchases) - SUM(amount_paisa of
+posted supplier payments)` for the supplier. It equals the outstanding of open purchases minus unallocated
+payment credit because every payment's amount is either allocated or unallocated (counter-protected). This
+identity is a class C reconciliation query. Other supplier rules (all class A, demo #2): an allocation needs
+the **same supplier** and both documents `posted` (`BEFORE INSERT` trigger, `allocation_not_allowed`);
+allocations change only `active -> reversed`; voiding a **purchase** is refused while it has an active
+allocation, and its `purchase_receipt` movements are reversed by trigger, which fails (stock `CHECK`) if the
+stock was already used; voiding a **supplier payment** needs its allocations reversed first.
 
 ---
 
@@ -626,6 +687,18 @@ Indexes: `(location_id, batch_date)`, `(product_id, batch_date)`, `(recipe_id)`.
 
 Unique `(batch_id, raw_material_id)`. Variance = `actual - expected` (derived, never stored).
 
+**Ledger consistency (class A, demo #2 P1-P6).** `production_batches` and `production_material_usage` are
+immutable after insert (`BEFORE UPDATE` abort `posted_document_immutable`, apart from the void). Their
+movements are created **by trigger from the row itself**: `AFTER INSERT` on the batch writes
+`production_output` (`+good_base_qty_milli`, skipped when 0); `AFTER INSERT` on a usage row writes
+`production_consume` (`-(actual - wastage)`, skipped when 0) and `production_wastage` (`-wastage`, skipped
+when 0), at the batch's location. The movement `BEFORE INSERT` trigger (see §11.1) additionally requires
+every `production_*` movement to equal exactly what its source row says, and the partial unique indexes allow
+each `(source, type)` once, so a movement cannot be missing, extra, or different from its row.
+**Not enforced by the database (class B):** that a batch has **at least one** material usage row
+(guard `production_no_materials`; demo #2 shows a batch without it posts when the guard is omitted) and
+that the usage rows match the recipe.
+
 ---
 
 ## 8. Sales
@@ -652,6 +725,7 @@ Unique `(batch_id, raw_material_id)`. Variance = `actual - expected` (derived, n
 Constraints: `CHECK (paid_paisa >= 0 AND credited_paisa >= 0 AND paid_paisa + credited_paisa <= total_paisa)`;
 `CHECK (sale_type = 'sale' OR customer_id IS NOT NULL)`.
 Derived: `outstanding_paisa = total_paisa - paid_paisa - credited_paisa` (for `posted` rows).
+`paid_paisa` and `credited_paisa` are protected by the counter-integrity triggers in §1 (class A).
 Walk-in rule ("pay in full") cannot be a plain `CHECK` because the paid counter changes after the row
 is inserted; it is enforced by an end-of-batch guard (see [workflows.md](workflows.md#4-sales-and-payment-allocation-rules)).
 Indexes: `(location_id, sale_date)`, `(customer_id, sale_date)`, partial `(customer_id) WHERE status = 'posted' AND paid_paisa + credited_paisa < total_paisa` (open invoices), `(sale_date)`.
@@ -686,21 +760,22 @@ An `opening_balance` sale has **no lines** (`subtotal = discount = 0`, `total` =
 Money received. The row's `location_id` is **where the money was received**, regardless of which
 location's invoices it settles.
 
-| Column              | Type | Rules                                                                                                                               |
-| ------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                | ULID | PK                                                                                                                                  |
-| `location_id`       | TEXT | FK `locations`, NN — receiving location                                                                                             |
-| `doc_no`            | TEXT | NN, `UNIQUE`                                                                                                                        |
-| `customer_id`       | TEXT | FK `customers`. `NULL` only for a walk-in receipt (then `unallocated_paisa = 0` at creation and it has exactly one allocation).     |
-| `payment_date`      | DATE | NN                                                                                                                                  |
-| `amount_paisa`      | INT  | NN, `CHECK > 0`                                                                                                                     |
-| `unallocated_paisa` | INT  | NN, `CHECK (unallocated_paisa BETWEEN 0 AND amount_paisa)`. Trigger-maintained. A positive value is **customer credit on account**. |
-| `method`            | TEXT | NN, `CHECK IN ('cash','bank_transfer','cheque','mobile_wallet','return_credit')`                                                    |
-| `cash_account_id`   | TEXT | composite FK `(cash_account_id, location_id)` → `cash_accounts`. `CHECK ((method = 'return_credit') = (cash_account_id IS NULL))`   |
-| `sale_return_id`    | TEXT | FK `sale_returns`. Set only when `method = 'return_credit'`.                                                                        |
-| `reference_no`      | TEXT | cheque / transfer number                                                                                                            |
-| `notes`             | TEXT |                                                                                                                                     |
-| +IDEM, +P, +V       |      |                                                                                                                                     |
+| Column              | Type | Rules                                                                                                                                                                                                                                                      |
+| ------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                | ULID | PK                                                                                                                                                                                                                                                         |
+| `location_id`       | TEXT | FK `locations`, NN — receiving location                                                                                                                                                                                                                    |
+| `doc_no`            | TEXT | NN, `UNIQUE`                                                                                                                                                                                                                                               |
+| `customer_id`       | TEXT | FK `customers`. `NULL` only for a walk-in receipt, which is bound to exactly one sale through `walk_in_sale_id`.                                                                                                                                           |
+| `walk_in_sale_id`   | TEXT | FK `sales`. Set **if and only if** `customer_id IS NULL`: `CHECK ((customer_id IS NULL) = (walk_in_sale_id IS NOT NULL))`. Partial unique index `(walk_in_sale_id) WHERE walk_in_sale_id IS NOT NULL AND status = 'posted'`: one payment per walk-in sale. |
+| `payment_date`      | DATE | NN                                                                                                                                                                                                                                                         |
+| `amount_paisa`      | INT  | NN, `CHECK > 0`                                                                                                                                                                                                                                            |
+| `unallocated_paisa` | INT  | NN, `CHECK (unallocated_paisa BETWEEN 0 AND amount_paisa)`. Trigger-maintained and counter-protected (§1). A positive value is **customer credit on account**.                                                                                             |
+| `method`            | TEXT | NN, `CHECK IN ('cash','bank_transfer','cheque','mobile_wallet','return_credit')`                                                                                                                                                                           |
+| `cash_account_id`   | TEXT | composite FK `(cash_account_id, location_id)` → `cash_accounts`. `CHECK ((method = 'return_credit') = (cash_account_id IS NULL))`                                                                                                                          |
+| `sale_return_id`    | TEXT | FK `sale_returns`. Set only when `method = 'return_credit'`.                                                                                                                                                                                               |
+| `reference_no`      | TEXT | cheque / transfer number                                                                                                                                                                                                                                   |
+| `notes`             | TEXT |                                                                                                                                                                                                                                                            |
+| +IDEM, +P, +V       |      |                                                                                                                                                                                                                                                            |
 
 Partial unique `(sale_return_id) WHERE sale_return_id IS NOT NULL AND status = 'posted'`: one return-credit
 payment per return. Triggers (all inside the batch, see [workflows.md §1](workflows.md#1-atomic-posting-pattern-d1)):
@@ -709,10 +784,16 @@ payment per return. Triggers (all inside the batch, see [workflows.md §1](workf
   the same statement chain (id = the payment id, `txn_type = 'customer_receipt'`, amount = `+amount_paisa`,
   same `cash_account_id` and `location_id`). The cash row therefore cannot be missing, wrong in size,
   in the wrong account or at the wrong location. A `return_credit` payment never creates a cash row.
-- **Walk-in.** `customer_id IS NULL` requires `method <> 'return_credit'` and a postcondition guard
-  that exactly one active allocation exists, to a walk-in sale (`customer_id IS NULL`) whose
-  `total_paisa` equals the payment amount (guard `walk_in_not_paid_in_full`). A walk-in payment can never
-  be allocated to any other walk-in sale, and never leaves credit on account.
+- **Walk-in (class A).** A `BEFORE INSERT` trigger on `customer_payments` for `customer_id IS NULL`
+  requires: `method <> 'return_credit'`; `walk_in_sale_id` names a **posted walk-in sale**
+  (`customer_id IS NULL`) at the **same location** whose `total_paisa` equals `amount_paisa`. An
+  `AFTER INSERT` trigger then **creates the single allocation** (id from `randomblob`, mode `at_sale`), so
+  the sale is paid in full by construction. The allocation `BEFORE INSERT` trigger refuses any
+  allocation of a walk-in payment to a sale other than `walk_in_sale_id`, or for a different amount. Result:
+  a walk-in payment can only ever settle its own sale, in full, once; it never leaves credit on account.
+  What the database **cannot** do is force a walk-in sale to be paid at all: a walk-in sale posted
+  **without any payment** is accepted unless the batch carries guard `walk_in_not_paid_in_full`
+  (**class B**, demonstrated in demo #2: W6 vs W7). Reconciliation lists unpaid walk-in sales (class C).
 - **Return credit.** `method = 'return_credit'` requires `sale_return_id`, a customer, and
   `amount_paisa = sale_returns.credit_on_account_paisa`.
 
@@ -735,8 +816,10 @@ Links a payment to an invoice. Allocation is **append-only**; reversal sets `sta
 | +P                                              |      |                                                                                                    |
 
 Partial unique `(customer_payment_id, sale_id) WHERE status = 'active'`. Indexes `(sale_id)`, `(customer_payment_id)`.
-Trigger on insert: the payment and the sale must have the **same `customer_id`** (both `NULL` is allowed
-only for the walk-in pair rule on `customer_payments`) and both must be `posted`. Triggers keep
+`BEFORE INSERT` trigger: both documents must be `posted`, and either the payment and the sale have the
+**same non-NULL `customer_id`**, or the payment is a walk-in payment and the allocation is exactly
+`(walk_in_sale_id, amount_paisa)`. A `BEFORE UPDATE` trigger allows only `active -> reversed` with every
+other column unchanged. Triggers keep
 `sales.paid_paisa` and `customer_payments.unallocated_paisa` in step; the `CHECK`s on those two columns
 (`paid + credited <= total`, `0 <= unallocated <= amount`) are what stop over-settling an invoice and
 over-allocating a payment, including when two payments race for the same invoice (the second statement
@@ -850,8 +933,28 @@ allows only forward moves** (see [workflows.md](workflows.md#6-stock-dispatch-an
 | created_at, created_by                          |      | NN                                                                                      |
 
 `CHECK` constraints tie each status to its required step fields (e.g. `status = 'received'` ⇒
-`received_at` and `received_by` set). Indexes: `(from_location_id, status)`, `(to_location_id, status)`,
-partial `(status) WHERE status = 'dispatched'` (the "in transit" list).
+`received_at` and `received_by` set).
+
+**Ledger consistency (class A, demo #2 T1-T9).**
+
+- A `BEFORE UPDATE OF status` trigger allows only `requested -> dispatched|cancelled` and `dispatched ->
+received|cancelled` (`bad_state` otherwise), refuses `dispatched` unless there is at least one item and
+  **every** item has `dispatched_qty_milli`, and refuses `received` unless every item has `received_qty_milli`
+  (`transfer_incomplete`).
+- Movements are created **by trigger from the item rows** when the status changes: on `dispatched`, per item a
+  `transfer_dispatch` (`-dispatched`, from-location, `on_hand`) and a `transfer_transit_in` (`+dispatched`,
+  to-location, `in_transit`); on `received`, per item `transfer_transit_release` (`-good`) and
+  `transfer_receipt` (`+good`) when good > 0, `transfer_shortage` (`-short`) when short > 0,
+  `transfer_damage` (`-damaged`) when damaged > 0; on `cancelled` from `dispatched`, a reversal of every
+  movement of the transfer.
+- The movement `BEFORE INSERT` trigger (§11.1) requires each transfer movement to equal exactly the item row's
+  quantity, bucket and location for its type and the transfer's status; the partial unique index
+  `(stock_transfer_item_id, movement_type)` allows each once. Together with the line `CHECK` below, the
+  in-transit bucket of a received transfer returns to exactly zero.
+- Item quantity columns are write-once: `dispatched_qty_milli` can be set only while the transfer is
+  `requested`, and `received/damaged/short` only while it is `dispatched`, each once
+  (`transfer_item_immutable`). Indexes: `(from_location_id, status)`, `(to_location_id, status)`,
+  partial `(status) WHERE status = 'dispatched'` (the "in transit" list).
 
 ### 9.4 `stock_transfer_items`
 
@@ -938,30 +1041,71 @@ partial index per source column. **Duplicate-posting guards** (partial unique, `
 `(sale_item_id, movement_type)`, `(purchase_item_id, movement_type)`, `(production_material_usage_id, movement_type)`,
 `(production_batch_id, movement_type)`, `(stock_transfer_item_id, movement_type)`,
 `(stock_adjustment_item_id, movement_type)`, `(sale_return_item_id, movement_type)`.
-Triggers: block `UPDATE`/`DELETE`; `AFTER INSERT` applies the quantity to `stock_balances`.
-Consistency triggers: a movement's `location_id` equals the location of its source document (the sale's,
-the purchase's, the batch's, the adjustment's; for transfers, the `from` location for `transfer_dispatch`
-and the `to` location for every other transfer type), and its `item_id` and sign match the source line and
-`movement_type`. For `sale_issue`, the movement is created **by trigger** from the `sale_items` insert (id =
-the line id), so a sale line cannot exist without its stock movement.
+Also `UNIQUE (id, location_id, item_id, bucket)`, the target of the composite foreign key from
+`stock_balances.last_movement_id` (§11.2).
+
+Triggers (class A): block `UPDATE`/`DELETE` (`ledger_append_only`); `AFTER INSERT` writes the affected
+`stock_balances` row (§11.2); and the **exactness trigger** `BEFORE INSERT`, which aborts
+(`movement_inconsistent`) unless the row equals what its source says:
+
+| `movement_type`                                          | Source row checked                           | Location       | Bucket            | Quantity                               |
+| -------------------------------------------------------- | -------------------------------------------- | -------------- | ----------------- | -------------------------------------- |
+| `sale_issue`                                             | `sale_items` + `sales`                       | the sale's     | `on_hand`         | `-base_qty_milli`                      |
+| `purchase_receipt`                                       | `purchase_items` + `purchases`               | the purchase's | `on_hand`         | `+base_qty_milli`                      |
+| `production_output`                                      | `production_batches`                         | the batch's    | `on_hand`         | `+good_base_qty_milli`                 |
+| `production_consume` / `production_wastage`              | `production_material_usage` + batch          | the batch's    | `on_hand`         | `-(actual - wastage)` / `-wastage`     |
+| `transfer_dispatch`                                      | `stock_transfer_items` + transfer            | **from**       | `on_hand`         | `-dispatched`                          |
+| `transfer_transit_in`                                    | same                                         | **to**         | `in_transit`      | `+dispatched`                          |
+| `transfer_transit_release` / `transfer_receipt`          | same, transfer `received`                    | **to**         | transit / on_hand | `-good` / `+good`                      |
+| `transfer_shortage` / `transfer_damage`                  | same, transfer `received`                    | **to**         | `in_transit`      | `-short` / `-damaged`                  |
+| `sale_return_restock`, `adjustment_in`, `adjustment_out` | return line / adjustment line                | the document's | `on_hand`         | the line's signed base quantity (spec) |
+| `opening_balance`                                        | none (all source columns NULL)               | any            | `on_hand`         | any                                    |
+| `reversal`                                               | the movement named by `reverses_movement_id` | same           | same              | exactly the negative                   |
+
+(In v1 `opening_balance` rows come from the opening-stock adjustment document; the prototype used a bare
+row. The three `sale_return_*`/`adjustment_*` rows are **specified only**: not in either prototype.)
+
+**Who creates the rows (completeness).** By trigger from the source row: `sale_issue` (from `sale_items`),
+`purchase_receipt` (from `purchase_items`), `production_*` (from the batch and usage rows), all `transfer_*`
+(from the status change), and all `reversal` rows (from the document's void or the transfer's cancel).
+Those cannot be forgotten and, with the exactness trigger and partial unique indexes, cannot be wrong or
+duplicated. **Worker-inserted (class B guard or class C reconciliation):** return restocks, adjustment
+movements and opening stock; these are exact and unique when present, but a **missing** one is only caught by a
+guard or reconciliation.
 
 ### 11.2 `stock_balances`
 
-| Column             | Type | Rules                                   |
-| ------------------ | ---- | --------------------------------------- |
-| `location_id`      | TEXT | FK, NN                                  |
-| `item_id`          | TEXT | FK `items`, NN                          |
-| `bucket`           | TEXT | NN, `CHECK IN ('on_hand','in_transit')` |
-| `quantity_milli`   | INT  | NN, **`CHECK (quantity_milli >= 0)`**   |
-| `last_movement_id` | TEXT | FK `stock_movements`, NN                |
-| `updated_at`       | TS   | NN                                      |
+| Column             | Type | Rules                                                                                                                                                                                            |
+| ------------------ | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `location_id`      | TEXT | FK, NN                                                                                                                                                                                           |
+| `item_id`          | TEXT | FK `items`, NN                                                                                                                                                                                   |
+| `bucket`           | TEXT | NN, `CHECK IN ('on_hand','in_transit')`                                                                                                                                                          |
+| `quantity_milli`   | INT  | NN, **`CHECK (quantity_milli >= 0)`**                                                                                                                                                            |
+| `last_movement_id` | TEXT | NN, `UNIQUE`. **Composite FK** `(last_movement_id, location_id, item_id, bucket)` → `stock_movements (id, location_id, item_id, bucket)`: the named movement must belong to this very row's key. |
+| `updated_at`       | TS   | NN                                                                                                                                                                                               |
 
-PK `(location_id, item_id, bucket)`. Written **only** by the `AFTER INSERT` trigger on
-`stock_movements` (`INSERT ... ON CONFLICT DO UPDATE SET quantity_milli = quantity_milli + excluded.quantity_milli`).
-A `BEFORE UPDATE` hardening trigger rejects any change where
-`NEW.quantity_milli - OLD.quantity_milli` does not equal the quantity of `NEW.last_movement_id`.
-Because of the `CHECK`, a movement that would take stock below zero makes the insert fail and the
-whole batch roll back — even if two users sell the last tile at the same instant.
+PK `(location_id, item_id, bucket)`. `UNIQUE (last_movement_id)`: a movement is the "last movement" of at most
+one balance row, so `stock_movements` to `stock_balances` is one to zero-or-one.
+
+**Protection against any write outside the ledger (class A, demo #2 B1-B6).** A balance row is valid only if it
+**equals the ledger**:
+
+- `BEFORE INSERT` and `BEFORE UPDATE` triggers abort (`balance_not_from_ledger`) unless `NEW.quantity_milli =
+SUM(stock_movements.quantity_milli)` for the same `(location, item, bucket)` **and** `NEW.last_movement_id`
+  is the most recent movement of that key (by insertion order: the prototype used the implicit `rowid`; an explicit `seq INTEGER` autoincrement column is recommended instead, see integrity-audit U-I6). An update may not change the key columns.
+- A `BEFORE DELETE` trigger always aborts (`balance_delete_forbidden`).
+- The only legitimate writer is the `AFTER INSERT` trigger on `stock_movements`, which upserts the row with the
+  **recomputed ledger sum** (`INSERT ... ON CONFLICT (key) DO UPDATE SET quantity_milli = excluded.quantity_milli,
+last_movement_id = excluded.last_movement_id`). It never adds to the old value, so a replayed or forged
+  increment cannot survive.
+- The `CHECK (quantity_milli >= 0)` makes a movement that would take stock below zero fail the insert and roll
+  back the batch, even if two users sell the last tile at the same instant (serialised writes).
+
+A direct write whose value happens to equal the ledger is accepted and changes nothing. **Cost:** one indexed
+`SUM` over the key's movements per movement insert and per balance write; the index
+`(location_id, item_id, bucket)` is mandatory. This grows with the history of one item at one location; whether
+it is acceptable on D1 at the owner's volumes is **unverified** (integrity-audit U-D8). The alternative,
+checking `NEW - OLD = movement quantity`, was rejected because a replayed old movement id would pass it.
 
 ### 11.3 `cash_transactions`
 
@@ -986,6 +1130,9 @@ Append-only cash ledger. Positive = money in, negative = money out. **Balances a
 `CHECK`: exactly one source column is non-null, except `opening_balance` and `manual_adjustment`,
 which have none and need a `reason`. Sign rules per type (`customer_receipt` > 0; `supplier_payment`,
 `expense`, `customer_refund` < 0).
+**Cardinality.** Each source document has **at most one original** cash row and **at most one reversal**
+row (the reversal also carries the source id, so a voided payment has two rows): the partial unique indexes
+below cover originals, `UNIQUE (reverses_transaction_id)` covers reversals. A `return_credit` payment has none.
 **Duplicate guards** (partial unique, `WHERE reverses_transaction_id IS NULL`): one cash row per
 `customer_payment_id`, per `supplier_payment_id`, per `expense_id`, per `sale_return_id`; one
 `opening_balance` per account.
@@ -1001,7 +1148,7 @@ Indexes: `(cash_account_id, txn_date)`, `(location_id, txn_date)`. Triggers bloc
 
 ## 12. Foreign key catalogue and cardinality
 
-This is the **single list of every foreign key** in the proposal (103 relationships). The ER diagrams in
+This is the **single list of every foreign key** in the proposal (104 relationships). The ER diagrams in
 [er-diagram.md](er-diagram.md) are drawn from it and were checked against it mechanically (see
 [integrity-audit.md](integrity-audit.md)). All foreign keys are `ON DELETE RESTRICT`.
 
@@ -1019,110 +1166,112 @@ more. A **nullable** foreign key makes the parent side optional (`0..1`).
   `cash_accounts (id, location_id)`, so the account must belong to the document's own location; the typed
   subtype key `(item_id, item_type)` references `items (id, item_type)`.
 - `stock_movements` has **seven** nullable source foreign keys; a `CHECK` makes exactly one non-null.
+- Cardinalities are derived from the **declared constraints and indexes**: a nullable key gives an optional parent; a `UNIQUE` or partial unique index on the foreign-key column gives `0..1` on the child side; otherwise `0..*`. Where a partial unique index covers only original rows (cash rows, stock movements), the notes say so.
 - Every table that carries `+V` also has `replaces_id`, a nullable self-reference.
 
-| Parent                      | Child                          | Foreign-key column             | Required? | Cardinality | Notes                                                                       |
-| --------------------------- | ------------------------------ | ------------------------------ | --------- | ----------- | --------------------------------------------------------------------------- |
-| `cash_accounts`             | `cash_transactions`            | `cash_account_id`              | required  | 1 : 0..*    | composite (cash_account_id, location_id)                                    |
-| `cash_accounts`             | `customer_payments`            | `cash_account_id`              | optional  | 0..1 : 0..* | composite (cash_account_id, location_id)                                    |
-| `cash_accounts`             | `expenses`                     | `cash_account_id`              | required  | 1 : 0..*    | composite (cash_account_id, location_id)                                    |
-| `cash_accounts`             | `sale_returns`                 | `refund_cash_account_id`       | optional  | 0..1 : 0..* | composite (refund_cash_account_id, location_id)                             |
-| `cash_accounts`             | `supplier_payments`            | `cash_account_id`              | required  | 1 : 0..*    | composite (cash_account_id, location_id)                                    |
-| `cash_transactions`         | `cash_transactions`            | `reverses_transaction_id`      | optional  | 0..1 : 0..1 |                                                                             |
-| `customer_payments`         | `cash_transactions`            | `customer_payment_id`          | optional  | 0..1 : 0..* |                                                                             |
-| `customer_payments`         | `customer_payments`            | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `customer_payments`         | `payment_allocations`          | `customer_payment_id`          | required  | 1 : 0..*    |                                                                             |
-| `customers`                 | `customer_payments`            | `customer_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `customers`                 | `sale_returns`                 | `customer_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `customers`                 | `sales`                        | `customer_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `expense_categories`        | `expense_categories`           | `parent_id`                    | optional  | 0..1 : 0..* |                                                                             |
-| `expense_categories`        | `expenses`                     | `category_id`                  | required  | 1 : 0..*    |                                                                             |
-| `expenses`                  | `cash_transactions`            | `expense_id`                   | optional  | 0..1 : 0..* |                                                                             |
-| `expenses`                  | `expenses`                     | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `items`                     | `item_unit_conversions`        | `item_id`                      | required  | 1 : 0..*    |                                                                             |
-| `items`                     | `products`                     | `item_id (PK)+item_type`       | required  | 1 : 0..1    | typed composite (id, item_type)                                             |
-| `items`                     | `raw_materials`                | `item_id (PK)+item_type`       | required  | 1 : 0..1    | typed composite (id, item_type)                                             |
-| `items`                     | `stock_adjustment_items`       | `item_id`                      | required  | 1 : 0..*    |                                                                             |
-| `items`                     | `stock_balances`               | `item_id`                      | required  | 1 : 0..*    |                                                                             |
-| `items`                     | `stock_movements`              | `item_id`                      | required  | 1 : 0..*    |                                                                             |
-| `items`                     | `stock_transfer_items`         | `item_id`                      | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `audit_log`                    | `location_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `locations`                 | `business_settings`            | `location_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `locations`                 | `cash_accounts`                | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `cash_transactions`            | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `customer_payments`            | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `document_sequences`           | `location_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `locations`                 | `expenses`                     | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `product_prices`               | `location_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `locations`                 | `production_batches`           | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `purchases`                    | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `sale_returns`                 | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `sales`                        | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `stock_adjustments`            | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `stock_balances`               | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `stock_movements`              | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `stock_transfers`              | `from_location_id`             | required  | 1 : 0..*    | from                                                                        |
-| `locations`                 | `stock_transfers`              | `to_location_id`               | required  | 1 : 0..*    | to                                                                          |
-| `locations`                 | `supplier_payments`            | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `user_locations`               | `location_id`                  | required  | 1 : 0..*    |                                                                             |
-| `locations`                 | `user_permission_overrides`    | `location_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `permissions`               | `role_permissions`             | `permission_key`               | required  | 1 : 0..*    |                                                                             |
-| `permissions`               | `user_permission_overrides`    | `permission_key`               | required  | 1 : 0..*    |                                                                             |
-| `product_categories`        | `product_categories`           | `parent_id`                    | optional  | 0..1 : 0..* |                                                                             |
-| `product_categories`        | `products`                     | `category_id`                  | required  | 1 : 0..*    |                                                                             |
-| `production_batches`        | `production_batches`           | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `production_batches`        | `production_material_usage`    | `batch_id`                     | required  | 1 : 1..*    | at least one line, enforced by a guard (not structural)                     |
-| `production_batches`        | `stock_movements`              | `production_batch_id`          | optional  | 0..1 : 0..* |                                                                             |
-| `production_material_usage` | `stock_movements`              | `production_material_usage_id` | optional  | 0..1 : 0..* |                                                                             |
-| `products`                  | `product_prices`               | `item_id`                      | required  | 1 : 0..*    |                                                                             |
-| `products`                  | `production_batches`           | `product_id`                   | required  | 1 : 0..*    |                                                                             |
-| `products`                  | `recipes`                      | `product_id`                   | required  | 1 : 0..*    |                                                                             |
-| `products`                  | `sale_items`                   | `item_id`                      | required  | 1 : 0..*    |                                                                             |
-| `products`                  | `sale_return_items`            | `item_id`                      | required  | 1 : 0..*    |                                                                             |
-| `purchase_items`            | `stock_movements`              | `purchase_item_id`             | optional  | 0..1 : 0..* |                                                                             |
-| `purchases`                 | `purchase_items`               | `purchase_id`                  | required  | 1 : 0..*    | normal documents need a line (guard); `opening_balance` documents have none |
-| `purchases`                 | `purchases`                    | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `purchases`                 | `supplier_payment_allocations` | `purchase_id`                  | required  | 1 : 0..*    |                                                                             |
-| `raw_materials`             | `production_material_usage`    | `raw_material_id`              | required  | 1 : 0..*    |                                                                             |
-| `raw_materials`             | `purchase_items`               | `item_id`                      | required  | 1 : 0..*    |                                                                             |
-| `raw_materials`             | `recipe_items`                 | `raw_material_id`              | required  | 1 : 0..*    |                                                                             |
-| `recipes`                   | `production_batches`           | `recipe_id`                    | required  | 1 : 0..*    |                                                                             |
-| `recipes`                   | `recipe_items`                 | `recipe_id`                    | required  | 1 : 1..*    | at least one line, enforced by a guard (not structural)                     |
-| `roles`                     | `role_permissions`             | `role_id`                      | required  | 1 : 0..*    |                                                                             |
-| `roles`                     | `users`                        | `role_id`                      | required  | 1 : 0..*    |                                                                             |
-| `sale_items`                | `sale_return_items`            | `sale_item_id`                 | required  | 1 : 0..*    |                                                                             |
-| `sale_items`                | `stock_movements`              | `sale_item_id`                 | optional  | 0..1 : 0..* |                                                                             |
-| `sale_return_items`         | `stock_movements`              | `sale_return_item_id`          | optional  | 0..1 : 0..* |                                                                             |
-| `sale_returns`              | `cash_transactions`            | `sale_return_id`               | optional  | 0..1 : 0..* |                                                                             |
-| `sale_returns`              | `customer_payments`            | `sale_return_id`               | optional  | 0..1 : 0..1 | at most one return-credit payment per return (partial unique)               |
-| `sale_returns`              | `sale_return_items`            | `sale_return_id`               | required  | 1 : 1..*    | at least one line, enforced by a guard (not structural)                     |
-| `sale_returns`              | `sale_returns`                 | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `sales`                     | `payment_allocations`          | `sale_id`                      | required  | 1 : 0..*    |                                                                             |
-| `sales`                     | `sale_items`                   | `sale_id`                      | required  | 1 : 0..*    | normal documents need a line (guard); `opening_balance` documents have none |
-| `sales`                     | `sale_returns`                 | `sale_id`                      | required  | 1 : 0..*    |                                                                             |
-| `sales`                     | `sales`                        | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `sessions`                  | `audit_log`                    | `session_id`                   | optional  | 0..1 : 0..* |                                                                             |
-| `stock_adjustment_items`    | `stock_movements`              | `stock_adjustment_item_id`     | optional  | 0..1 : 0..* |                                                                             |
-| `stock_adjustments`         | `stock_adjustment_items`       | `stock_adjustment_id`          | required  | 1 : 1..*    | at least one line, enforced by a guard (not structural)                     |
-| `stock_adjustments`         | `stock_adjustments`            | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `stock_movements`           | `stock_balances`               | `last_movement_id`             | required  | 1 : 0..1    |                                                                             |
-| `stock_movements`           | `stock_movements`              | `reverses_movement_id`         | optional  | 0..1 : 0..1 |                                                                             |
-| `stock_transfer_items`      | `stock_movements`              | `stock_transfer_item_id`       | optional  | 0..1 : 0..* |                                                                             |
-| `stock_transfers`           | `stock_transfer_items`         | `stock_transfer_id`            | required  | 1 : 1..*    | at least one line, enforced by a guard (not structural)                     |
-| `supplier_payments`         | `cash_transactions`            | `supplier_payment_id`          | optional  | 0..1 : 0..* |                                                                             |
-| `supplier_payments`         | `supplier_payment_allocations` | `supplier_payment_id`          | required  | 1 : 0..*    |                                                                             |
-| `supplier_payments`         | `supplier_payments`            | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                             |
-| `suppliers`                 | `purchases`                    | `supplier_id`                  | required  | 1 : 0..*    |                                                                             |
-| `suppliers`                 | `supplier_payments`            | `supplier_id`                  | required  | 1 : 0..*    |                                                                             |
-| `units`                     | `item_unit_conversions`        | `unit_id`                      | required  | 1 : 0..*    |                                                                             |
-| `units`                     | `items`                        | `base_unit_id`                 | required  | 1 : 0..*    |                                                                             |
-| `units`                     | `product_prices`               | `unit_id`                      | required  | 1 : 0..*    |                                                                             |
-| `units`                     | `production_batches`           | `good_entered_unit_id`         | required  | 1 : 0..*    |                                                                             |
-| `units`                     | `purchase_items`               | `entered_unit_id`              | required  | 1 : 0..*    |                                                                             |
-| `units`                     | `sale_items`                   | `entered_unit_id`              | required  | 1 : 0..*    |                                                                             |
-| `units`                     | `sale_return_items`            | `entered_unit_id`              | required  | 1 : 0..*    |                                                                             |
-| `units`                     | `stock_transfer_items`         | `entered_unit_id`              | required  | 1 : 0..*    |                                                                             |
-| `users`                     | `audit_log`                    | `actor_user_id`                | optional  | 0..1 : 0..* |                                                                             |
-| `users`                     | `sessions`                     | `user_id`                      | required  | 1 : 0..*    |                                                                             |
-| `users`                     | `user_locations`               | `user_id`                      | required  | 1 : 0..*    |                                                                             |
-| `users`                     | `user_permission_overrides`    | `user_id`                      | required  | 1 : 0..*    |                                                                             |
+| Parent                      | Child                          | Foreign-key column             | Required? | Cardinality | Notes                                                                                                                                       |
+| --------------------------- | ------------------------------ | ------------------------------ | --------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cash_accounts`             | `cash_transactions`            | `cash_account_id`              | required  | 1 : 0..*    | composite (cash_account_id, location_id)                                                                                                    |
+| `cash_accounts`             | `customer_payments`            | `cash_account_id`              | optional  | 0..1 : 0..* | composite (cash_account_id, location_id)                                                                                                    |
+| `cash_accounts`             | `expenses`                     | `cash_account_id`              | required  | 1 : 0..*    | composite (cash_account_id, location_id)                                                                                                    |
+| `cash_accounts`             | `sale_returns`                 | `refund_cash_account_id`       | optional  | 0..1 : 0..* | composite (refund_cash_account_id, location_id)                                                                                             |
+| `cash_accounts`             | `supplier_payments`            | `cash_account_id`              | required  | 1 : 0..*    | composite (cash_account_id, location_id)                                                                                                    |
+| `cash_transactions`         | `cash_transactions`            | `reverses_transaction_id`      | optional  | 0..1 : 0..1 | UNIQUE: a cash row is reversed at most once                                                                                                 |
+| `customer_payments`         | `cash_transactions`            | `customer_payment_id`          | optional  | 0..1 : 0..* | partial unique among originals: at most one original row per source plus at most one reversal row                                           |
+| `customer_payments`         | `customer_payments`            | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `customer_payments`         | `payment_allocations`          | `customer_payment_id`          | required  | 1 : 0..*    |                                                                                                                                             |
+| `customers`                 | `customer_payments`            | `customer_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `customers`                 | `sale_returns`                 | `customer_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `customers`                 | `sales`                        | `customer_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `expense_categories`        | `expense_categories`           | `parent_id`                    | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `expense_categories`        | `expenses`                     | `category_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `expenses`                  | `cash_transactions`            | `expense_id`                   | optional  | 0..1 : 0..* | partial unique among originals: at most one original row per source plus at most one reversal row                                           |
+| `expenses`                  | `expenses`                     | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `items`                     | `item_unit_conversions`        | `item_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `items`                     | `products`                     | `item_id (PK)+item_type`       | required  | 1 : 0..1    | typed composite (id, item_type)                                                                                                             |
+| `items`                     | `raw_materials`                | `item_id (PK)+item_type`       | required  | 1 : 0..1    | typed composite (id, item_type)                                                                                                             |
+| `items`                     | `stock_adjustment_items`       | `item_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `items`                     | `stock_balances`               | `item_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `items`                     | `stock_movements`              | `item_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `items`                     | `stock_transfer_items`         | `item_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `audit_log`                    | `location_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `locations`                 | `business_settings`            | `location_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `locations`                 | `cash_accounts`                | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `cash_transactions`            | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `customer_payments`            | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `document_sequences`           | `location_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `locations`                 | `expenses`                     | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `product_prices`               | `location_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `locations`                 | `production_batches`           | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `purchases`                    | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `sale_returns`                 | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `sales`                        | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `stock_adjustments`            | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `stock_balances`               | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `stock_movements`              | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `stock_transfers`              | `from_location_id`             | required  | 1 : 0..*    | from                                                                                                                                        |
+| `locations`                 | `stock_transfers`              | `to_location_id`               | required  | 1 : 0..*    | to                                                                                                                                          |
+| `locations`                 | `supplier_payments`            | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `user_locations`               | `location_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `locations`                 | `user_permission_overrides`    | `location_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `permissions`               | `role_permissions`             | `permission_key`               | required  | 1 : 0..*    |                                                                                                                                             |
+| `permissions`               | `user_permission_overrides`    | `permission_key`               | required  | 1 : 0..*    |                                                                                                                                             |
+| `product_categories`        | `product_categories`           | `parent_id`                    | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `product_categories`        | `products`                     | `category_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `production_batches`        | `production_batches`           | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `production_batches`        | `production_material_usage`    | `batch_id`                     | required  | 1 : 1..*    | at least one line, enforced by a guard (class B, not structural)                                                                            |
+| `production_batches`        | `stock_movements`              | `production_batch_id`          | optional  | 0..1 : 0..* | partial unique (source, movement_type) among originals: several rows per source, one per type                                               |
+| `production_material_usage` | `stock_movements`              | `production_material_usage_id` | optional  | 0..1 : 0..* | partial unique (source, movement_type) among originals: several rows per source, one per type                                               |
+| `products`                  | `product_prices`               | `item_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `products`                  | `production_batches`           | `product_id`                   | required  | 1 : 0..*    |                                                                                                                                             |
+| `products`                  | `recipes`                      | `product_id`                   | required  | 1 : 0..*    |                                                                                                                                             |
+| `products`                  | `sale_items`                   | `item_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `products`                  | `sale_return_items`            | `item_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `purchase_items`            | `stock_movements`              | `purchase_item_id`             | optional  | 0..1 : 0..* | partial unique (source, movement_type) among originals: several rows per source, one per type                                               |
+| `purchases`                 | `purchase_items`               | `purchase_id`                  | required  | 1 : 0..*    | normal documents need a line (guard, class B); `opening_balance` documents have none                                                        |
+| `purchases`                 | `purchases`                    | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `purchases`                 | `supplier_payment_allocations` | `purchase_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `raw_materials`             | `production_material_usage`    | `raw_material_id`              | required  | 1 : 0..*    |                                                                                                                                             |
+| `raw_materials`             | `purchase_items`               | `item_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `raw_materials`             | `recipe_items`                 | `raw_material_id`              | required  | 1 : 0..*    |                                                                                                                                             |
+| `recipes`                   | `production_batches`           | `recipe_id`                    | required  | 1 : 0..*    |                                                                                                                                             |
+| `recipes`                   | `recipe_items`                 | `recipe_id`                    | required  | 1 : 1..*    | at least one line, enforced by a guard (class B, not structural)                                                                            |
+| `roles`                     | `role_permissions`             | `role_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `roles`                     | `users`                        | `role_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `sale_items`                | `sale_return_items`            | `sale_item_id`                 | required  | 1 : 0..*    |                                                                                                                                             |
+| `sale_items`                | `stock_movements`              | `sale_item_id`                 | optional  | 0..1 : 0..* | partial unique (source, movement_type) among originals: several rows per source, one per type                                               |
+| `sale_return_items`         | `stock_movements`              | `sale_return_item_id`          | optional  | 0..1 : 0..* | partial unique (source, movement_type) among originals: several rows per source, one per type                                               |
+| `sale_returns`              | `cash_transactions`            | `sale_return_id`               | optional  | 0..1 : 0..* | partial unique among originals: at most one original row per source plus at most one reversal row                                           |
+| `sale_returns`              | `customer_payments`            | `sale_return_id`               | optional  | 0..1 : 0..1 | partial unique index `(sale_return_id) WHERE sale_return_id IS NOT NULL AND status = posted`: at most one return-credit payment per return  |
+| `sale_returns`              | `sale_return_items`            | `sale_return_id`               | required  | 1 : 1..*    | at least one line, enforced by a guard (class B, not structural)                                                                            |
+| `sale_returns`              | `sale_returns`                 | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `sales`                     | `customer_payments`            | `walk_in_sale_id`              | optional  | 0..1 : 0..1 | set iff customer_id IS NULL; partial unique index: at most one posted payment per walk-in sale                                              |
+| `sales`                     | `payment_allocations`          | `sale_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `sales`                     | `sale_items`                   | `sale_id`                      | required  | 1 : 0..*    | normal documents need a line (guard, class B); `opening_balance` documents have none                                                        |
+| `sales`                     | `sale_returns`                 | `sale_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `sales`                     | `sales`                        | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `sessions`                  | `audit_log`                    | `session_id`                   | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `stock_adjustment_items`    | `stock_movements`              | `stock_adjustment_item_id`     | optional  | 0..1 : 0..* | partial unique (source, movement_type) among originals: several rows per source, one per type                                               |
+| `stock_adjustments`         | `stock_adjustment_items`       | `stock_adjustment_id`          | required  | 1 : 1..*    | at least one line, enforced by a guard (class B, not structural)                                                                            |
+| `stock_adjustments`         | `stock_adjustments`            | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `stock_movements`           | `stock_balances`               | `last_movement_id`             | required  | 1 : 0..1    | composite (last_movement_id, location_id, item_id, bucket) to stock_movements (id, location_id, item_id, bucket); UNIQUE (last_movement_id) |
+| `stock_movements`           | `stock_movements`              | `reverses_movement_id`         | optional  | 0..1 : 0..1 | UNIQUE: a movement is reversed at most once                                                                                                 |
+| `stock_transfer_items`      | `stock_movements`              | `stock_transfer_item_id`       | optional  | 0..1 : 0..* | partial unique (source, movement_type) among originals: several rows per source, one per type                                               |
+| `stock_transfers`           | `stock_transfer_items`         | `stock_transfer_id`            | required  | 1 : 1..*    | at least one line, enforced by a guard (class B, not structural)                                                                            |
+| `supplier_payments`         | `cash_transactions`            | `supplier_payment_id`          | optional  | 0..1 : 0..* | partial unique among originals: at most one original row per source plus at most one reversal row                                           |
+| `supplier_payments`         | `supplier_payment_allocations` | `supplier_payment_id`          | required  | 1 : 0..*    |                                                                                                                                             |
+| `supplier_payments`         | `supplier_payments`            | `replaces_id`                  | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `suppliers`                 | `purchases`                    | `supplier_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `suppliers`                 | `supplier_payments`            | `supplier_id`                  | required  | 1 : 0..*    |                                                                                                                                             |
+| `units`                     | `item_unit_conversions`        | `unit_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `units`                     | `items`                        | `base_unit_id`                 | required  | 1 : 0..*    |                                                                                                                                             |
+| `units`                     | `product_prices`               | `unit_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `units`                     | `production_batches`           | `good_entered_unit_id`         | required  | 1 : 0..*    |                                                                                                                                             |
+| `units`                     | `purchase_items`               | `entered_unit_id`              | required  | 1 : 0..*    |                                                                                                                                             |
+| `units`                     | `sale_items`                   | `entered_unit_id`              | required  | 1 : 0..*    |                                                                                                                                             |
+| `units`                     | `sale_return_items`            | `entered_unit_id`              | required  | 1 : 0..*    |                                                                                                                                             |
+| `units`                     | `stock_transfer_items`         | `entered_unit_id`              | required  | 1 : 0..*    |                                                                                                                                             |
+| `users`                     | `audit_log`                    | `actor_user_id`                | optional  | 0..1 : 0..* |                                                                                                                                             |
+| `users`                     | `sessions`                     | `user_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `users`                     | `user_locations`               | `user_id`                      | required  | 1 : 0..*    |                                                                                                                                             |
+| `users`                     | `user_permission_overrides`    | `user_id`                      | required  | 1 : 0..*    |                                                                                                                                             |

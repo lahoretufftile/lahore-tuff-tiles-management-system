@@ -1,4 +1,4 @@
-# Atomicity demonstration (throwaway prototype)
+# Atomicity demonstration (two throwaway prototypes)
 
 **PROPOSAL — evidence, not implementation.** This appendix shows that the posting design in
 [workflows.md §1](workflows.md#1-atomic-posting-pattern-d1) prevents partial posting **when every invariant
@@ -6,7 +6,7 @@ is enforced inside the batch**, and shows what goes wrong when it is not.
 
 ## What was run, and what that does and does not prove
 
-- A small scratch program (Python `sqlite3`, SQLite 3.53.1) with a **reduced** schema: sales, lines, stock
+- Two small scratch programs (Python `sqlite3`, SQLite 3.53.1), each with a **reduced** schema. Prototype #1 (this section) covers batch atomicity; prototype #2 (the last section) covers the second correction pass. Prototype #1 describes: sales, lines, stock
   ledger and balances, customer payments, cash ledger, allocations, a transfer table, and the `batch_guard`
   table. It is **not** the real schema and **no SQL file or migration was added to the repository**; it
   lived outside the repo and is described here only through excerpts and results.
@@ -238,29 +238,29 @@ Start: {'document_sequences': 1, 'sales': 0, 'sale_items': 0, 'stock_movements':
 
 ## What each result shows
 
-| Scenario | Failure injected                                                  | Mechanism that stopped it (inside the batch)               | Outcome                                                        |
-| -------- | ----------------------------------------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------- |
-| S1       | none (happy path)                                                 | n/a                                                        | Sale, line, stock movement, number, stock all change together  |
-| S2       | Oversell                                                          | `CHECK (quantity_milli >= 0)` fires in the balance trigger | Sale header, line, number bump all rolled back                 |
-| S3       | Retry with the same idempotency key                               | `UNIQUE (idempotency_key)`                                 | Nothing changes, **no gap in the number sequence**             |
-| S4, S5   | Credit limit exceeded / credit not allowed                        | Postcondition guard `credit_limit_exceeded`                | Everything including stock rolled back                         |
-| S6       | Walk-in not paid in full                                          | Guard `walk_in_not_paid_in_full`                           | Everything rolled back                                         |
-| S6b      | Walk-in paid in full                                              | n/a                                                        | Sale, payment, cash row, allocation, stock all commit together |
-| S7       | Header total differs from the lines                               | Guard `total_mismatch`                                     | Everything rolled back                                         |
-| P1       | Payment at another location                                       | Auto-ledger trigger creates the matching cash row          | Payment and cash row commit together                           |
-| P2       | Allocate more than the payment holds                              | `CHECK (unallocated_paisa BETWEEN 0 AND amount_paisa)`     | Nothing changes                                                |
-| P3       | Two payments both settle the same invoice beyond its total        | `CHECK (paid + credited <= total)`                         | Second allocation fails, whole batch rolled back               |
-| B1       | Buggy code edits a stock balance directly                         | Balance-write trigger (must match a ledger row)            | Nothing changes                                                |
-| P4       | Valid cross-location allocation                                   | n/a                                                        | Commits                                                        |
-| V1       | Void a sale with an active allocation                             | Void-dependency trigger (not an API pre-check)             | Nothing changes                                                |
-| V2       | Reverse allocation, then void, in one batch                       | n/a                                                        | Reversal movements restore stock; commits                      |
-| V3-V5    | Void twice, delete, or edit a posted sale                         | Immutability triggers                                      | Nothing changes                                                |
-| T1, T2   | **Naive** dispatch: `UPDATE ... WHERE status='draft'` then insert | **None**: a zero-row update is not an error                | **BUG: the movement is posted twice**                          |
-| T3, T4   | Guarded dispatch with a precondition guard first                  | Guard `bad_state`                                          | Second attempt rolls back; nothing duplicated                  |
-| T5, T6   | `changes()` guard placed immediately after the `UPDATE`           | Guard `bad_state`                                          | Same result; valid only if nothing runs between                |
-| FIFO     | Spare-ID pool too short for the allocation rows                   | `NOT NULL` on the new row's `id`                           | Payment and allocations all rolled back (0 and 0 rows)         |
-| Race     | Two Operators sell the last unit at the same time                 | Writes are serialised; the second hits the stock `CHECK`   | One sale, one clean error, stock 0, never negative             |
-| Ledger   | After all of the above                                            | Reconciliation queries                                     | 0 violating rows for all three invariants                      |
+| Scenario | Failure injected                                                                                                                                                 | Mechanism that stopped it (inside the batch)               | Outcome                                                        |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------- |
+| S1       | none (happy path)                                                                                                                                                | n/a                                                        | Sale, line, stock movement, number, stock all change together  |
+| S2       | Oversell                                                                                                                                                         | `CHECK (quantity_milli >= 0)` fires in the balance trigger | Sale header, line, number bump all rolled back                 |
+| S3       | Retry with the same idempotency key                                                                                                                              | `UNIQUE (idempotency_key)`                                 | Nothing changes, **no gap in the number sequence**             |
+| S4, S5   | Credit limit exceeded / credit not allowed                                                                                                                       | Postcondition guard `credit_limit_exceeded`                | Everything including stock rolled back                         |
+| S6       | Walk-in not paid in full                                                                                                                                         | Guard `walk_in_not_paid_in_full`                           | Everything rolled back                                         |
+| S6b      | Walk-in paid in full                                                                                                                                             | n/a                                                        | Sale, payment, cash row, allocation, stock all commit together |
+| S7       | Header total differs from the lines                                                                                                                              | Guard `total_mismatch`                                     | Everything rolled back                                         |
+| P1       | Payment at another location                                                                                                                                      | Auto-ledger trigger creates the matching cash row          | Payment and cash row commit together                           |
+| P2       | Allocate more than the payment holds                                                                                                                             | `CHECK (unallocated_paisa BETWEEN 0 AND amount_paisa)`     | Nothing changes                                                |
+| P3       | Two payments both settle the same invoice beyond its total                                                                                                       | `CHECK (paid + credited <= total)`                         | Second allocation fails, whole batch rolled back               |
+| B1       | Buggy code edits a stock balance directly                                                                                                                        | Balance-write trigger (must match a ledger row)            | Nothing changes                                                |
+| P4       | Valid cross-location allocation                                                                                                                                  | n/a                                                        | Commits                                                        |
+| V1       | Void a sale with an active allocation                                                                                                                            | Void-dependency trigger (not an API pre-check)             | Nothing changes                                                |
+| V2       | Reverse allocation, then void, in one batch                                                                                                                      | n/a                                                        | Reversal movements restore stock; commits                      |
+| V3-V5    | Void twice, delete, or edit a posted sale                                                                                                                        | Immutability triggers                                      | Nothing changes                                                |
+| T1, T2   | **Naive** dispatch: `UPDATE ... WHERE status='draft'` then insert (prototype #1 used a placeholder status; the real status is `requested`, used in prototype #2) | **None**: a zero-row update is not an error                | **BUG: the movement is posted twice**                          |
+| T3, T4   | Guarded dispatch with a precondition guard first                                                                                                                 | Guard `bad_state`                                          | Second attempt rolls back; nothing duplicated                  |
+| T5, T6   | `changes()` guard placed immediately after the `UPDATE`                                                                                                          | Guard `bad_state`                                          | Same result; valid only if nothing runs between                |
+| FIFO     | Spare-ID pool too short for the allocation rows                                                                                                                  | `NOT NULL` on the new row's `id`                           | Payment and allocations all rolled back (0 and 0 rows)         |
+| Race     | Two Operators sell the last unit at the same time                                                                                                                | Writes are serialised; the second hits the stock `CHECK`   | One sale, one clean error, stock 0, never negative             |
+| Ledger   | After all of the above                                                                                                                                           | Reconciliation queries                                     | 0 violating rows for all three invariants                      |
 
 ## Lessons carried into the design
 
@@ -278,3 +278,175 @@ Start: {'document_sequences': 1, 'sales': 0, 'sale_items': 0, 'stock_movements':
    balance trigger could not combine with the write guard; and the test seeded opening stock directly into
    `stock_balances`, bypassing the ledger, which the reconciliation query correctly flagged (so opening
    stock is always an `opening_balance` ledger movement).
+
+## Prototype #2 (second correction pass)
+
+Run: SQLite 3.53.1, same D1-style batch emulation (one transaction; any error rolls back everything; a
+zero-row statement is not an error). **50 scenarios, all behaved as expected.** The reduced schema is
+about 400 lines and is **not** in the repository.
+
+Three of the mechanisms, as excerpts (the second hides the full sum expression for length):
+
+Stock balances: valid only if equal to the ledger, never deletable, written only by the movement trigger.
+
+```sql
+CREATE TRIGGER bal_ins BEFORE INSERT ON stock_balances BEGIN
+  SELECT CASE WHEN NEW.quantity_milli IS NOT <ledger sum for the key>
+     OR NEW.last_movement_id IS NOT (SELECT id FROM stock_movements WHERE location_id=NEW.location_id AND item_id=NEW.item_id AND bucket=NEW.bucket ORDER BY rowid DESC LIMIT 1)
+   THEN RAISE(ABORT,'balance_not_from_ledger') END;
+END;
+CREATE TRIGGER bal_upd BEFORE UPDATE ON stock_balances BEGIN
+  SELECT CASE WHEN NEW.location_id<>OLD.location_id OR NEW.item_id<>OLD.item_id OR NEW.bucket<>OLD.bucket
+     OR NEW.quantity_milli IS NOT <ledger sum for the key>
+     OR NEW.last_movement_id IS NOT (SELECT id FROM stock_movements WHERE location_id=NEW.location_id AND item_id=NEW.item_id AND bucket=NEW.bucket ORDER BY rowid DESC LIMIT 1)
+   THEN RAISE(ABORT,'balance_not_from_ledger') END;
+END;
+CREATE TRIGGER bal_del BEFORE DELETE ON stock_balances BEGIN SELECT RAISE(ABORT,'balance_delete_forbidden'); END;
+CREATE TRIGGER mov_nochange BEFORE UPDATE ON stock_movements BEGIN SELECT RAISE(ABORT,'ledger_append_only'); END;
+CREATE TRIGGER mov_nodelete BEFORE DELETE ON stock_movements BEGIN SELECT RAISE(ABORT,'ledger_append_only'); END;
+```
+
+Counters: a counter may only hold the value derived from its source rows.
+
+```sql
+CREATE TRIGGER s_ins BEFORE INSERT ON sales WHEN NEW.paid_paisa<>0 OR NEW.credited_paisa<>0 BEGIN SELECT RAISE(ABORT,'counter_forged'); END;
+CREATE TRIGGER s_upd BEFORE UPDATE OF paid_paisa,credited_paisa ON sales BEGIN
+  SELECT CASE WHEN NEW.paid_paisa IS NOT (SELECT COALESCE(SUM(amount_paisa),0) FROM payment_allocations WHERE sale_id=NEW.id AND status='active')
+     OR NEW.credited_paisa IS NOT (SELECT COALESCE(SUM(credit_to_invoice_paisa),0) FROM sale_returns WHERE sale_id=NEW.id AND status='posted')
+   THEN RAISE(ABORT,'counter_forged') END;
+END;
+CREATE TRIGGER cp_ins BEFORE INSERT ON customer_payments WHEN NEW.unallocated_paisa<>NEW.amount_paisa BEGIN SELECT RAISE(ABORT,'counter_forged'); END;
+```
+
+Walk-in payments: bound to one sale by column and trigger; the allocation is created by trigger.
+
+```sql
+CREATE TRIGGER cp_walk BEFORE INSERT ON customer_payments WHEN NEW.customer_id IS NULL BEGIN
+  SELECT CASE WHEN NEW.method='return_credit' OR NOT EXISTS(SELECT 1 FROM sales s WHERE s.id=NEW.walk_in_sale_id AND s.customer_id IS NULL AND s.status='posted' AND s.total_paisa=NEW.amount_paisa AND s.location_id=NEW.location_id)
+   THEN RAISE(ABORT,'walk_in_payment_mismatch') END;
+END;
+CREATE TRIGGER cp_walk_alloc AFTER INSERT ON customer_payments WHEN NEW.customer_id IS NULL BEGIN
+  INSERT INTO payment_allocations(id,customer_payment_id,sale_id,amount_paisa) VALUES({RID},NEW.id,NEW.walk_in_sale_id,NEW.amount_paisa);
+END;
+CREATE TRIGGER cp_cash AFTER INSERT ON customer_payments WHEN NEW.method<>'return_credit' BEGIN
+```
+
+### Captured output
+
+```text
+== stock_balances protection ==
+[B1 direct INSERT of a fake balance] expect=fail: PASS  ROLLED BACK -> balance_not_from_ledger
+[B2 direct UPDATE of a balance] expect=balance_not_from_ledger: PASS  ROLLED BACK -> balance_not_from_ledger
+[B3 direct DELETE of a balance] expect=balance_delete_forbidden: PASS  ROLLED BACK -> balance_delete_forbidden
+[B4 replay an old movement's quantity (UPDATE +10000 again)] expect=balance_not_from_ledger: PASS  ROLLED BACK -> balance_not_from_ledger
+[B5 forge a movement row directly with wrong source] expect=movement_inconsistent: PASS  ROLLED BACK -> movement_inconsistent
+[B6 edit / delete the ledger] expect=ledger_append_only: PASS  ROLLED BACK -> ledger_append_only
+[B6b delete ledger row] expect=ledger_append_only: PASS  ROLLED BACK -> ledger_append_only
+   TILE at LA = 10000
+
+== sales & supplier counters ==
+[C1 forge sales.paid_paisa] expect=counter_forged: PASS  ROLLED BACK -> counter_forged
+[C2 forge sales.credited_paisa] expect=counter_forged: PASS  ROLLED BACK -> counter_forged
+[C3 forge customer_payments.unallocated] expect=counter_forged: PASS  ROLLED BACK -> counter_forged
+[C4 insert sale with paid already set] expect=counter_forged: PASS  ROLLED BACK -> counter_forged
+[C5 forge purchases.paid_paisa] expect=counter_forged: PASS  ROLLED BACK -> counter_forged
+[C6 forge supplier_payments.unallocated] expect=counter_forged: PASS  ROLLED BACK -> counter_forged
+[C7 legitimate allocation] expect=ok: PASS  COMMITTED
+[C8 over-settle invoice with second payment] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: paid_paisa>=0 AND credited_paisa>=0 AND paid_paisa+credited_paisa<=total_paisa
+[C9 edit allocation amount] expect=allocation_immutable: PASS  ROLLED BACK -> allocation_immutable
+[C10 reverse allocation (legit)] expect=ok: PASS  COMMITTED
+   sale paid: (0,) payment unalloc: (15000,)
+
+== walk-in ==
+[W1 walk-in payment, correct amount -> auto allocation] expect=ok: PASS  COMMITTED
+   W1 paid: (5000,) WP1 unalloc: (0,)
+[W2 walk-in payment with wrong amount] expect=walk_in_payment_mismatch: PASS  ROLLED BACK -> walk_in_payment_mismatch
+[W3 walk-in payment pointed at a customer sale] expect=walk_in_payment_mismatch: PASS  ROLLED BACK -> walk_in_payment_mismatch
+[W4 second payment for the same walk-in sale] expect=fail: PASS  ROLLED BACK -> UNIQUE constraint failed: customer_payments.walk_in_sale_id
+[W5 manual allocation of walk-in payment WP1 to another walk-in sale W2 (same total)] expect=fail: PASS  ROLLED BACK -> allocation_not_allowed
+[W5b payment with customer AND walk-in sale id] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: (customer_id IS NULL)=(walk_in_sale_id IS NOT NULL)
+[W6 walk-in sale with NO payment and NO guard (Worker forgot)] expect=ok: PASS  COMMITTED
+[W7 same, WITH the batch guard] expect=walk_in_not_paid_in_full: PASS  ROLLED BACK -> walk_in_not_paid_in_full
+
+== transfers ==
+[T1 dispatch without dispatched qty] expect=transfer_incomplete: PASS  ROLLED BACK -> transfer_incomplete
+[T2 dispatch properly] expect=ok: PASS  COMMITTED
+   LA on_hand 5000 LB in_transit 3000
+[T3 repeat dispatch] expect=bad_state: PASS  ROLLED BACK -> bad_state
+[T4 rogue duplicate dispatch movement] expect=fail: PASS  ROLLED BACK -> UNIQUE constraint failed: stock_movements.transfer_item_id, stock_movements.movement_type
+[T5 rogue movement with wrong quantity] expect=movement_inconsistent: PASS  ROLLED BACK -> movement_inconsistent
+[T6 change dispatched qty after dispatch] expect=transfer_item_immutable: PASS  ROLLED BACK -> transfer_item_immutable
+[T7 receive with good+damaged+short != dispatched] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: received_qty_milli IS NULL OR received_qty_milli+COALESCE(damaged_qty_milli,0)+COALESCE(short_qty_milli,0)=dispatched_qty_milli
+[T8 receive 2850 good, 100 damaged, 50 short] expect=ok: PASS  COMMITTED
+   LB on_hand 2850 LB in_transit 0 (must be 0)
+   before cancel: LA 4000 LB transit 1000
+[T9 cancel in transit -> reversal rows] expect=ok: PASS  COMMITTED
+   after cancel: LA 5000 LB transit 0
+
+== production ==
+[P1 batch + usage (actual 1200, wastage 200) + good output 800] expect=ok: PASS  COMMITTED
+   movements of PB1: [('production_output', 800), ('production_consume', -1000), ('production_wastage', -200)]
+[P2 rogue extra consume movement] expect=fail: PASS  ROLLED BACK -> movement_inconsistent
+[P3 batch with no materials, no guard (Worker forgot)] expect=ok: PASS  COMMITTED
+[P3b same with guard] expect=production_no_materials: PASS  ROLLED BACK -> production_no_materials
+[P4 edit posted usage] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[P5 void batch -> reversals] expect=ok: PASS  COMMITTED
+   TILE LA 5100 CEMENT LA 51000
+[P6 void batch after its output was sold] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: quantity_milli>=0
+
+== supplier side ==
+   supplier payment cash row: [(-50000,)]
+[S1 allocation to another supplier's purchase] expect=allocation_not_allowed: PASS  ROLLED BACK -> allocation_not_allowed
+[S2 over-allocate beyond the payment] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: unallocated_paisa BETWEEN 0 AND amount_paisa
+[S3 allocate 50000 (legit)] expect=ok: PASS  COMMITTED
+   PU1 paid (50000,) SP1 unalloc (0,)
+[S4 void purchase with active allocation] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[S5 void supplier payment with active allocation] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[S6 reverse allocation, void payment -> cash reversal] expect=ok: PASS  COMMITTED
+   SP1 cash rows: [(-50000, 0), (50000, 1)]
+[S7 void the payment twice] expect=bad_state: PASS  ROLLED BACK -> bad_state
+[S8 void purchase after its stock was used (would go negative)] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: quantity_milli>=0
+   CEMENT LA 500
+[S9 hand-made cash row duplicating the auto row (and with the wrong amount)] expect=fail: PASS  ROLLED BACK -> cash_row_inconsistent
+   supplier SUP1 balance (posted purchases - posted payments): 90000
+
+== reconciliation ==
+   balance != SUM(ledger): 0
+   ledger keys without a balance row: 0
+   in_transit != open transfers: 0
+   sales.paid != SUM(active allocations): 0
+   purchases.paid != SUM(active allocations): 0
+   transfer items not fully accounted: 0
+   walk-in sales not fully paid (guard-class, expected here: W6/W9 unpaid): 2
+   production batches without material rows (guard-class, expected: PB2, PB4): 2
+
+SUMMARY: 50 scenarios, 50 as expected, unexpected: []
+```
+
+### What this run proves, and what it does not
+
+| Area                                  | Scenarios     | Result                                                                                                                                                                                                                                                                         | Class |
+| ------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----- |
+| `stock_balances` insert/update/delete | B1-B4         | Fake row, direct update, delete and replayed increment all rejected; the earlier hole (direct INSERT/DELETE accepted) is closed                                                                                                                                                | A     |
+| Ledger forgery / edit                 | B5, B6, B6b   | A movement not matching a source row, and any edit or delete of the ledger, rejected                                                                                                                                                                                           | A     |
+| Counters                              | C1-C6, C9     | Forged `sales.paid/credited`, `customer_payments.unallocated`, `purchases.paid`, `supplier_payments.unallocated`, a sale inserted with `paid` set, an edited allocation: all rejected                                                                                          | A     |
+| Counters, legitimate paths            | C7, C10, C8   | Allocation and reversal update counters correctly; a second payment cannot over-settle an invoice (`CHECK`)                                                                                                                                                                    | A     |
+| Walk-in                               | W1-W5b        | Exact payment settles its own sale (allocation created by trigger); wrong amount, customer sale, second payment, reallocation to another walk-in sale, and a payment carrying both a customer and a sale id: all rejected                                                      | A     |
+| Walk-in sale paid at all              | W6 vs W7      | **Posts without any payment when the guard is omitted (W6)**; aborts when the guard is included (W7)                                                                                                                                                                           | **B** |
+| Transfers                             | T1-T9         | Incomplete dispatch refused; dispatch/receive create exactly the specified movements; repeat refused by the state machine; rogue duplicate and wrong-quantity movements refused; item quantities write-once; 2850/100/50 receive leaves in-transit at 0; cancel restores stock | A     |
+| Production                            | P1-P2, P4-P6  | Output, consume and wastage movements created and exact; rogue extra consume refused; usage immutable; void reverses; void after the output was sold refused (stock `CHECK`)                                                                                                   | A     |
+| Production completeness               | P3 vs P3b     | **A batch with no material rows posts when the guard is omitted (P3)**; aborts with it (P3b)                                                                                                                                                                                   | **B** |
+| Supplier side                         | S1-S9         | Cross-supplier allocation, over-allocation, void with active allocation (purchase and payment), double void refused; payment void writes the cash reversal; purchase void after stock use refused; duplicate hand-made cash row refused                                        | A     |
+| Reconciliation                        | final queries | Balance vs ledger, purchases/sales vs allocations, transfer accounting: 0 violations. The two class-B counts (unpaid walk-in sales, batches without materials) are **2 and 2, exactly the rows created by W6 and P3/P4**                                                       | C     |
+
+**Not tested in either prototype** (specified only): `sale_return_restock`, adjustment and opening-stock
+movements and their exactness rules; sale returns and `returned_credit_paisa`; `credit_limit` interplay with
+counters; the `expenses` and cash-refund cash rows; location-operational triggers; `+V` immutability on every
+document type; unit conversions; the `(location, item)` index performance; two writers racing on the
+**counter** triggers (the single-writer serialisation was only exercised in prototype #1).
+
+**Not verified against Cloudflare D1** (nothing was run on D1): SQLite build and `RAISE` support, how the
+error text reaches the Worker, trigger firing order and nesting limits, migrations containing trigger bodies,
+composite foreign keys in batches, whether trigger-fired writes count towards per-invocation limits, and the
+cost of the recomputed sums at real volumes. The prototype foreign keys were on (`PRAGMA foreign_keys=ON`);
+D1's own foreign-key behaviour was not checked.
