@@ -122,6 +122,49 @@ is **load-bearing** for this pattern ([tables.md](tables.md) `audit_log`).
 the `changes() = 0` guard placed after it. The `batch_guard` mechanism itself stays available (see above) and the
 prototype transcripts that use it are historical; no v1 operation relies on it.
 
+**Several allocations reversed in one batch (clarification, twelfth commit).** A void of a sale, customer payment,
+sale return, purchase or supplier payment, or a stand-alone allocation reversal (registry rows 4, 5, 6, 8, 10 and
+11), may have to reverse more than one `payment_allocations` or `supplier_payment_allocations` row in one batch.
+The mandatory template then applies **once per reversed allocation**:
+
+1. Every reversed allocation has its **own** `audit_log` row with action `allocation.reverse` (the `.reverse` row
+   of AC-11 in [integrity-audit.md](integrity-audit.md) section 11). One audit row per batch, one row that lists
+   several allocations in its summary, or an audit row that reads back the parent payment, sale or purchase instead
+   does **not** satisfy the rule.
+2. Its `entity_id` is **read back from that specific allocation**, for example
+   `(SELECT id FROM payment_allocations WHERE id = :alloc_id AND status = 'reversed')` (and the same on
+   `supplier_payment_allocations`), never a bound parameter or a value copied from the Worker's earlier read.
+   The `entity_type` strings are fixed with the action vocabulary (follow-up item S-6).
+3. Every one of these audit statements is **in the same batch** as the reversal it describes, after its
+   `UPDATE ... SET status = 'reversed' WHERE id = :alloc_id` (unguarded, by id) and before the statement that
+   depends on the reversals (the `UPDATE ... SET status = 'void'`). The void then carries its own read-back audit
+   row last, as the template requires.
+4. **Fail-closed:** if a given reversal did not happen (allocation id missing or not changed to `reversed`), that
+   allocation's read-back is `NULL`, violates `audit_log.entity_id NOT NULL`, and the **whole batch** aborts,
+   including the other reversals, the void and every other statement.
+
+```sql
+-- illustrative sketch (two allocations of one payment, then the void; not run, see the limits below)
+UPDATE payment_allocations SET status = 'reversed' WHERE id = :alloc_1;
+INSERT INTO audit_log (id, action, entity_type, entity_id, summary, request_id)
+VALUES (:aid_1, 'allocation.reverse', 'payment_allocation',
+        (SELECT id FROM payment_allocations WHERE id = :alloc_1 AND status = 'reversed'), :summary_1, :req);
+UPDATE payment_allocations SET status = 'reversed' WHERE id = :alloc_2;
+INSERT INTO audit_log (id, action, entity_type, entity_id, summary, request_id)
+VALUES (:aid_2, 'allocation.reverse', 'payment_allocation',
+        (SELECT id FROM payment_allocations WHERE id = :alloc_2 AND status = 'reversed'), :summary_2, :req);
+UPDATE customer_payments SET status = 'void' WHERE id = :payment_id;
+-- ...then the void's own read-back audit row (action 'customer_payment.void'), last
+```
+
+**Limits (unchanged by this clarification).** The database cannot know that the Worker left out one allocation's
+audit statement, or sent a single audit row for several allocations; the void is still refused by its trigger
+while any allocation is active, so the money and stock outcome does not depend on the audit rows, and a missing
+or extra `.reverse` row is found afterwards by AC-11 (missing) and AC-16 (duplicates). The per-allocation
+read-back has **not** been demonstrated in any prototype (prototype #6 covers transfers only); it is scheduled
+as follow-up item S-3 (migration-plan-and-risks.md section 6), and whether D1 aborts the whole batch on it is
+checklist items D-2 and D-15 (not run).
+
 ### The pattern every posting follows
 
 1. **Worker, before the batch (read-only, advisory):** authenticate, resolve the access context,
@@ -533,7 +576,7 @@ means a retry can post twice: class W, the Worker must always send it), and the 
 database does not know an audit row is owed). For every row below that updates or deletes an existing row the
 audit statement is the **read-back audit statement** of §1 ("Status transitions and edits of existing rows: the
 mandatory template"), placed last, so a missing target aborts the batch. Omitting any audit statement is
-detected afterwards by the audit-completeness queries (integrity-audit.md section 11), not by the database.
+detected afterwards by the audit-completeness queries (integrity-audit.md section 11), not by the database. Rows 4, 5, 6, 8, 10 and 11 reverse allocations: each reversed allocation needs its own read-back `.reverse` audit row (section 1, "Several allocations reversed in one batch").
 
 | #   | Operation                                               | Required statements, in order                                                                                                                                                                                                          | What the database enforces (class A)                                                                                                                             | If a statement is omitted                                                                            | Scenario                               |
 | --- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------- |
