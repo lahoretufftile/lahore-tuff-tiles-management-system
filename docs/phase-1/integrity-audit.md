@@ -1,4 +1,4 @@
-# Financial and inventory integrity audit (second correction pass for PR #2)
+# Financial and inventory integrity audit (third and final correction pass for PR #2)
 
 **PROPOSAL — documentation only.** Nothing in this repository is a table, a trigger or a migration. Every
 "mechanism" below is a **specified** mechanism, and each row says how far it has been checked. Nothing has
@@ -9,21 +9,22 @@ been run on Cloudflare D1.
 | Class   | Meaning                                                                                                            | Can a Worker that forgets it bypass it?           |
 | ------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------- |
 | **A**   | Constraint, unique index, foreign key, or trigger **on the table that holds the data** (fires on every write path) | No                                                |
-| **B**   | Guard statement in the posting batch (`batch_guard`)                                                               | **Yes**: a batch without the guard posts normally |
+| **B**   | Guard statement in the posting batch (`batch_guard`). **After the third pass no v1 rule is class B**               | **Yes**: a batch without the guard posts normally |
+| **W**   | Rule applied only by the Worker (permissions, location scope, backdating, audit rows, calling the seal)            | **Yes**                                           |
 | **C**   | Reconciliation query                                                                                               | Prevents nothing; detects drift                   |
 | **Doc** | A documentation correction with no database mechanism                                                              | n/a                                               |
 
-| Verification | Meaning                                                                                                                           |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| **T1 / T2**  | Executed in SQLite **prototype #1 / #2** (scenario ids in brackets; see [atomicity-demonstration.md](atomicity-demonstration.md)) |
-| **Spec**     | Written in these documents only; never executed                                                                                   |
-| **D1: no**   | Not verified against Cloudflare D1. **This applies to every row**; it is not repeated in each row                                 |
+| Verification     | Meaning                                                                                                                                                                                         |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **T1 / T2 / T3** | Executed in SQLite **prototype #1 / #2 / #3** (scenario ids in brackets; see [atomicity-demonstration.md](atomicity-demonstration.md)). T1 and T2 model the earlier guard design; T3 is current |
+| **Spec**         | Written in these documents only; never executed                                                                                                                                                 |
+| **D1: no**       | Not verified against Cloudflare D1. **This applies to every row**; it is not repeated in each row                                                                                               |
 
 The prototypes used SQLite 3.53.1 with an emulation of D1 batch semantics and **reduced schemas that are not in
 the repository**. A T1/T2 result shows the mechanism works in SQLite; it does not show the real schema or D1 behaves
 the same way.
 
-## 2. Findings F-1 to F-30
+## 2. Findings F-1 to F-38
 
 ### First pass (F-1 to F-19), with status updated after the second pass
 
@@ -65,41 +66,58 @@ the same way.
 | F-29 | Supplier side          | Supplier allocation, counter, void, balance and cash rules were thinner than the customer side and untested                                                                             | Reviewed rule by rule; see §4.2                                                                                                              | See §4.2                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | A (+ C for the balance)                               | **T2 (S1-S9)**; purchase-side duplicate invoice number, opening-balance purchases Spec                                                                                   |
 | F-30 | Honesty                | Some guards were described as database enforcement                                                                                                                                      | Every rule carries a class; class B rules are listed in §5                                                                                   | Documentation only                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Doc                                                   | n/a                                                                                                                                                                      |
 
+### Third pass (F-31 to F-38)
+
+| ID   | Area                 | Problem found                                                                                                                                                                                                                              | Correction                                                                                                                                                     | Mechanism                                                                                        | Class        | Verification               |
+| ---- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ------------ | -------------------------- |
+| F-31 | Rounding             | The `+Q` conversion `CHECK abs(base*den - entered*num)*2 <= den` accepts **two** base values at every exact tie (79 of 693 test cases)                                                                                                     | Exact half-up form `base = (2*entered*num + den) / (2*den)`                                                                                                    | `CHECK` on every `+Q` table                                                                      | A            | T3 rounding (0 mismatches) |
+| F-32 | Rounding             | A line discount larger than the gross amount could give a negative `line_total_paisa`                                                                                                                                                      | `CHECK (line_total_paisa >= 0)` on `sale_items`                                                                                                                | `CHECK`                                                                                          | A            | T3 (SL14)                  |
+| F-33 | Rounding             | JavaScript `Number` loses exactness beyond 2^53 (1,778 of 90,000 stress cases wrong beyond that bound). The earlier audit said the formula was "in the shared TypeScript"; **Phase 0 contains no money code**, so that statement was wrong | Bounds proposed (quantity and price, owner Q-41) and the claim corrected; implementation must use the bounds or BigInt                                         | `CHECK` on bounds (proposed)                                                                     | A (proposed) | T3 rounding                |
+| F-34 | Opening balances     | The documents said an opening-balance sale has `subtotal = discount = 0` and `total` = amount, contradicting `CHECK (total = subtotal - discount)`                                                                                         | Opening-balance sale: no lines, `subtotal = total = amount owed`, `discount = 0`; `CHECK (sale_type='sale' OR (customer_id IS NOT NULL AND discount_paisa=0))` | `CHECK`; seal trigger `opening_balance_has_lines`                                                | A            | T3 (SL18, SL18b)           |
+| F-35 | Voids                | workflows section 4.5 said a sale void reverses allocations automatically; the trigger **refuses** a void while an allocation is active                                                                                                    | Corrected: the Worker reverses allocations first with explicit statements; walk-in void cascades by trigger                                                    | void-dependency and cascade triggers                                                             | A            | T3 (V1-V11)                |
+| F-36 | State machines       | A same-status write (seal twice, void twice) committed as a silent no-op                                                                                                                                                                   | `WHEN NOT(valid transition)` triggers: any other status write aborts `bad_state`                                                                               | `BEFORE UPDATE OF status` triggers                                                               | A            | T3 (SL5c, R13, V3, X6)     |
+| F-37 | Settings in triggers | `json_extract` returns an INTEGER for a JSON number; comparing it with `'0'` never matched, so `discounts_enabled = 0` was ignored                                                                                                         | Compare `CAST(json_extract(...) AS TEXT)`; location row, then company row, then default                                                                        | seal trigger                                                                                     | A            | T3 (SL13, SL12b); D1: D-11 |
+| F-38 | Class B guards       | Every class B rule depended on the Worker including a guard (U-F2)                                                                                                                                                                         | **Sealed posting**: documents are inserted `unsealed` (inert) and posted by one `UPDATE`; the seal trigger checks and creates the ledger rows                  | seal triggers on `sales`, `purchases`, `sale_returns`, `stock_adjustments`, `production_batches` | A            | T3 (98 scenarios)          |
+
 ## 3. What has been tested, specified only, or is unverified on D1
 
 ### 3.1 Tested in a SQLite prototype
 
-Prototype #1 (batch atomicity): oversell, idempotent retry, credit limit, credit not allowed, walk-in
-underpaid, total mismatch, over-allocation, over-settlement, void with allocations, immutability, naive vs
-guarded transfer dispatch, `changes()` guard, short spare-ID pool, concurrent last-unit sale.
-Prototype #2 (second pass, 50 scenarios): `stock_balances` insert/update/delete/replay; ledger edit/forgery;
-counter forgery for sales, customer payments, purchases, supplier payments; allocation immutability; walk-in
-structure; transfer dispatch/receive/cancel and write-once quantities; production output/consume/wastage,
-immutability, void, void after sale; supplier cross-supplier allocation, over-allocation, void dependencies,
-cash reversal, stock-consumed purchase void, hand-made cash row; reconciliation queries.
+Prototypes #1 and #2 (earlier guard design): batch atomicity, `stock_balances` hardening, counter forgery,
+walk-in structure, transfers, production, supplier payments and allocations (50 scenarios in #2).
+**Prototype #3 (current design, 98 single-writer scenarios and 6 concurrency experiments):** sealed posting for
+sales, purchases, returns, adjustments and production; credit `block` / `warn` / override including a per-location
+setting; walk-in paid in full and walk-in void cascade; sale returns with restock, cash refund and return credit,
+return voids; customer-payment voids; expenses; opening stock; `seq`-ordered balances; two writers on one invoice,
+one payment, the last unit and one idempotency key; four writers by 250 random operations with all 15
+reconciliation queries at zero; a control run with a `CHECK` removed that detects violations; rounding vectors
+(10,037 plus 90,000 stress) and a cumulative return-credit split test.
 
 ### 3.2 Specified only (never executed)
 
-Sale returns (`returned_credit_paisa`, `returned_base_qty_milli`, `credited_paisa` from returns,
-`return_total_mismatch`); return-credit payments (F-6, F-7 rejecting trigger); restock, adjustment and
-opening-stock movements and their exactness rules; expense and cash-refund cash rows; customer-payment void
-cash reversal and the walk-in void path; the typed composite item keys (F-16); line-level `CHECK`s on
-`sale_items`; duplicate supplier invoice number; `opening_balance` sales/purchases; location-operational
-triggers; `+V` immutability on every document type; credit-limit interplay with counters; race between two
-writers on the counter triggers.
+Typed composite item keys (F-16); duplicate supplier invoice number; location-operational triggers; `+V`
+immutability on every document type of the **real** schema; the proposed bounds `CHECK`s; the Worker-side
+batch-shape tests; the unsealed-document report; transfers and supplier payments under the **seal-era**
+schema (they are class A in #2 but were not re-run in #3); cash opening and manual adjustment rows.
 
 ### 3.3 Unverified against Cloudflare D1 (applies to everything above)
 
-| ID   | Issue                                                                                                                                                                                                                     |
-| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| U-D1 | D1's SQLite version and behaviour; the prototype used 3.53.1.                                                                                                                                                             |
-| U-D2 | How a trigger's `RAISE(ABORT, 'label')` text reaches the Worker (error shape); the label-to-message mapping depends on it.                                                                                                |
-| U-D3 | Trigger **firing order** (several `AFTER INSERT` triggers on one table) and nesting depth. The design chains triggers (sale line → movement → balance; allocation → counters → counter check). SQLite documents no order. |
-| U-D4 | Whether D1's migration tooling applies `BEGIN … END` trigger bodies correctly.                                                                                                                                            |
-| U-D5 | Composite foreign keys, foreign-key enforcement inside `db.batch()`, and whether trigger-fired statements count towards the per-invocation query limit.                                                                   |
-| U-D6 | `INSERT … ON CONFLICT DO UPDATE` firing `BEFORE INSERT` and `BEFORE UPDATE` triggers as the stock-balance design relies on (true on SQLite 3.53.1; unverified on D1's build).                                             |
-| U-D7 | Concurrency: only SQLite threads were tested; D1's write serialisation is documented but not observed here.                                                                                                               |
-| U-D8 | **Cost** of the recomputed `SUM`s (stock balance per movement; counters per allocation) at real history sizes, and D1 row-read billing/limits.                                                                            |
+Each item has a numbered test in [d1-validation-checklist.md](d1-validation-checklist.md). **Nothing is claimed
+compatible with D1 until that checklist has been run and its result log completed.**
+
+| ID   | Issue                                                                                                                                                                                     | Checklist |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| U-D1 | D1's SQLite version and behaviour; the prototypes used 3.53.1 (trigger, `json_each`, `json_extract`, window functions, upsert).                                                           | D-1       |
+| U-D2 | How a trigger's `RAISE(ABORT, 'label')` text and a named `CHECK` failure reach the Worker (error shape); the label-to-message mapping depends on it.                                      | D-2       |
+| U-D3 | Trigger **firing order** (several `AFTER` triggers on one table), nesting depth and `recursive_triggers`. The design chains triggers (seal → movement → balance; allocation → counters).  | D-3       |
+| U-D4 | Whether D1's migration tooling applies `BEGIN ... END` trigger bodies (including `CASE` and nested `SELECT`) correctly.                                                                   | D-4       |
+| U-D5 | Composite foreign keys, foreign-key enforcement inside `db.batch()`, bound-parameter and statement-size limits, and whether trigger-fired statements count towards per-invocation limits. | D-5       |
+| U-D6 | `INSERT ... ON CONFLICT DO UPDATE` firing `BEFORE INSERT` and `BEFORE UPDATE` triggers as the stock-balance design relies on.                                                             | D-6       |
+| U-D7 | Concurrency on real D1: whether two simultaneous requests are serialised and a loser rolls back as the prototype shows.                                                                   | D-7       |
+| U-D8 | **Cost** of the recomputed `SUM`s at real volumes (owner Q-42) and D1 row-read limits.                                                                                                    | D-8       |
+
+Further checklist items found in this pass: `AUTOINCREMENT` behaviour (D-9), pragmas (D-10), JSON typing (D-11),
+date functions (D-12), `randomblob` ids (D-13), replaying the whole prototype (D-14), rounding vectors (R-1).
 
 ## 4. Area-by-area verification
 
@@ -113,7 +131,7 @@ writers on the counter triggers.
 | Invoice never over-settled, even by racing payments                        | `CHECK (paid + credited <= total)` + counter triggers                                       | A     | T1 (P3), T2 (C8)                      |
 | Allocation joins the same customer, both posted; immutable                 | `BEFORE INSERT` and `BEFORE UPDATE` triggers; partial unique `(payment, sale) WHERE active` | A     | T2 (C7, C9, C10)                      |
 | Walk-in payment settles only its sale, once, in full                       | F-28 mechanisms                                                                             | A     | T2 (W1-W5b)                           |
-| Walk-in sale is paid at all                                                | guard `walk_in_not_paid_in_full`                                                            | **B** | T2 (W6 vs W7)                         |
+| Walk-in sale is paid at all                                                | seal trigger `walk_in_not_paid_in_full` (formerly a guard)                                  | A     | T3 (SL6-SL7b)                         |
 | Voiding a payment/invoice leaves no orphan allocations                     | void-dependency triggers                                                                    | A     | T1 (V1, V2)                           |
 
 ### 4.2 Supplier payments and allocations
@@ -129,7 +147,7 @@ writers on the counter triggers.
 | Void a purchase only without active allocations; reverses receipts; refused if stock was used   | `BEFORE UPDATE OF status` trigger; reversal movements; stock `CHECK`                              | A     | T2 (S4, S8)                                       |
 | Supplier balance = Σ posted purchases − Σ posted payments                                       | Reconciliation query (balance is never stored)                                                    | **C** | T2: 90000 before any payment, matches allocations |
 | Duplicate supplier invoice number                                                               | partial unique `(supplier_id, supplier_invoice_no) WHERE posted`                                  | A     | Spec                                              |
-| Purchase has at least one line (`purchase_type = 'purchase'`)                                   | guard                                                                                             | **B** | Spec                                              |
+| Purchase has at least one line (`purchase_type = 'purchase'`)                                   | seal trigger `purchase_has_no_lines` (formerly a guard)                                           | A     | T3 (U1)                                           |
 | Purchase returns, debit notes, supplier credit limits                                           | **Not designed** (excluded from v1)                                                               | n/a   | n/a                                               |
 
 ### 4.3 Invoice outstanding balances
@@ -141,34 +159,50 @@ T2 returned zero violations for `sales.paid` and `purchases.paid` against their 
 
 ### 4.4 Inventory
 
-| Invariant                                                     | Mechanism                                                         | Class | Verification                                                                                                                      |
-| ------------------------------------------------------------- | ----------------------------------------------------------------- | ----- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Stock never negative                                          | `CHECK (quantity_milli >= 0)`                                     | A     | T1, T2 (P6, S8)                                                                                                                   |
-| Stock never created/changed/removed outside the ledger        | F-20 triggers and writer                                          | A     | T2 (B1-B4)                                                                                                                        |
-| Ledger is append-only                                         | triggers rejecting `UPDATE`/`DELETE`                              | A     | T2 (B6, B6b)                                                                                                                      |
-| Ledger row equals its source row                              | F-12 exactness trigger                                            | A     | T2 for 5 source families; Spec for returns/adjustments                                                                            |
-| A source row cannot lack, duplicate or differ in its movement | triggers creating rows; partial unique indexes; exactness trigger | A     | T2 for sale, purchase, production, transfer; **Spec** for return restock, adjustments, opening stock (Worker-inserted: class B/C) |
-| Transfers conserve stock                                      | F-22 mechanisms                                                   | A     | T2                                                                                                                                |
-| Production movements match the batch                          | F-23 mechanisms                                                   | A     | T2                                                                                                                                |
-| Production batch has at least one material row                | guard `production_no_materials`                                   | **B** | T2 (P3 vs P3b)                                                                                                                    |
-| Balance = Σ movements                                         | enforced by F-20; also a class C query                            | A + C | T2 (0 violations)                                                                                                                 |
+| Invariant                                                     | Mechanism                                                                                                       | Class | Verification                                                                                                  |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------- |
+| Stock never negative                                          | `CHECK (quantity_milli >= 0)`                                                                                   | A     | T1, T2 (P6, S8)                                                                                               |
+| Stock never created/changed/removed outside the ledger        | F-20 triggers and writer                                                                                        | A     | T2 (B1-B4)                                                                                                    |
+| Ledger is append-only                                         | triggers rejecting `UPDATE`/`DELETE`                                                                            | A     | T2 (B6, B6b)                                                                                                  |
+| Ledger row equals its source row                              | F-12 exactness trigger                                                                                          | A     | T2 for 5 source families; T3 for returns, adjustments, opening stock (B5-B5c)                                 |
+| A source row cannot lack, duplicate or differ in its movement | `AFTER` seal / status triggers create rows; partial unique indexes; exactness trigger (parent must be `posted`) | A     | T2 sale, purchase, production, transfer; **T3** return restock, adjustments, opening stock (R17b, A4, A6, U3) |
+| Transfers conserve stock                                      | F-22 mechanisms                                                                                                 | A     | T2                                                                                                            |
+| Production movements match the batch                          | F-23 mechanisms                                                                                                 | A     | T2                                                                                                            |
+| Production batch has at least one material row                | seal trigger `production_no_materials` (formerly a guard)                                                       | A     | T3 (P1)                                                                                                       |
+| Balance = Σ movements                                         | enforced by F-20; also a class C query                                                                          | A + C | T2 (0 violations)                                                                                             |
 
-## 5. Class B rules (the Worker must include the guard)
+## 5. Former class B rules, and what remains Worker-only (class W)
 
-These are **not** database guarantees. A batch that omits the guard posts normally (demonstrated for the first
-two and the last).
+**No v1 rule is class B any more.** Each former class B rule is a seal rule (class A) on the document it protects:
 
-| Rule                                                                                                 | Guard / check                    | Class C backstop                   |
-| ---------------------------------------------------------------------------------------------------- | -------------------------------- | ---------------------------------- |
-| Walk-in sale must be paid                                                                            | `walk_in_not_paid_in_full`       | Query: unpaid walk-in sales        |
-| Production batch has at least one material row                                                       | `production_no_materials`        | Query: batches without usage rows  |
-| Credit limit and "credit allowed"                                                                    | `credit_limit_exceeded`          | Customer balance vs limit report   |
-| Header totals, discounts and subtotal equal the lines                                                | `total_mismatch`                 | Totals reconciliation              |
-| Sale, purchase, return, adjustment and transfer have ≥ 1 line                                        | line-presence guards             | Query: documents without lines     |
-| Return credit lines sum to the return total                                                          | `return_total_mismatch`          | Totals reconciliation              |
-| Return restock, adjustment and opening-stock movements exist                                         | Worker `INSERT … SELECT` + guard | Query: documents without movements |
-| Precondition for any state change **not** covered by a state machine                                 | `bad_state` guard                | n/a                                |
-| Settings read only by the Worker (`backdate_days_allowed`, `credit_limit_mode`, `discounts_enabled`) | none in the database             | none                               |
+| Former class B rule                                          | Now enforced by                                                                          | Verification         |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------- | -------------------- |
+| Walk-in sale must be paid                                    | seal trigger `walk_in_not_paid_in_full`                                                  | T3 SL6-SL7b          |
+| Production batch has at least one material row               | seal trigger `production_no_materials`                                                   | T3 P1                |
+| Credit limit and "credit allowed" (`block` and `warn`)       | seal trigger `credit_limit_exceeded` / `credit_override_required` / `credit_not_allowed` | T3 SL8-SL12b         |
+| Header totals, discounts and subtotal equal the lines        | seal trigger `total_mismatch`, `discounts_disabled`                                      | T3 SL2, SL13, U2     |
+| Sale, purchase, return and adjustment have at least one line | seal triggers; transfers: dispatch transition                                            | T3 SL1, U1, R1, A1   |
+| Return credit lines sum to the return total                  | seal trigger `return_total_mismatch`, `return_credit_mismatch`                           | T3 R3-R5             |
+| Return restock, adjustment and opening-stock movements exist | created by `AFTER` seal triggers                                                         | T3 R17b, A4, A6      |
+| State change precondition                                    | state-machine triggers, same-status writes abort                                         | T3 SL5c, R13, V3, X6 |
+
+**The seal is the one thing the Worker must still call.** Omitting it leaves an inert `unsealed` document: no
+stock, cash or balance effect (fail-closed, T3 SL5, SL5b). The residual risk is a payment allocated to an unsealed
+sale; it stays tied up until the sale is sealed or abandoned. A class C query lists unsealed documents and
+allocations pointing at them; owner question Q-46 asks who clears them.
+
+**Class W (Worker-only; nothing in the database stops a Worker bug):**
+
+| Rule                                                                               | Why it cannot be a database rule here                     | Backstop                                     |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------- | -------------------------------------------- |
+| Permissions, location scope, who may void, who may override a credit-limit warning | The database does not know the session user's permissions | Worker tests per route                       |
+| `backdate_days_allowed`                                                            | Only the Worker reads this setting                        | Report of old-dated documents                |
+| `audit_log` row written for every posting                                          | The database cannot know an audit row is owed             | Reconciliation: documents without audit rows |
+| Unit price and unit factor correct against the price list and conversion table     | Documents store what the Worker computed                  | Worker tests; price-change report            |
+| Always sending the idempotency key                                                 | A key is optional to the database (`NULL` allowed)        | Worker tests                                 |
+| Calling the seal                                                                   | A statement the Worker must send                          | Unsealed-document report (class C)           |
+| Recipe lines match recipe; recipe has lines                                        | Master data                                               | Worker validation                            |
+| Cash opening balance and manual adjustment: who may write them                     | Permission                                                | Worker tests                                 |
 
 ## 6. ER diagram verification (second pass)
 
@@ -182,38 +216,42 @@ two and the last).
   - `customer_payments.sale_return_id` and `walk_in_sale_id`: nullable, partial unique → `|o--o|`.
   - `stock_movements` sources: nullable, partial unique per `(source, type)` → several rows per source.
   - Reversal self-links: `UNIQUE` → `|o--o|`.
-- `||--|{` is kept only for line tables whose "at least one line" rule is a **class B guard**; it is
-  documentation of the rule, not a structural cardinality.
+- `||--|{` is kept for line tables whose "at least one line" rule is enforced by the **seal trigger** (class A,
+  but it is a trigger rule, not a structural foreign-key cardinality); recipe lines and transfer lines are noted
+  in tables.md §12.
 
-## 7. Remaining unresolved issues
+## 7. Status of the second-pass open items, and what is still open
 
-Closed in this pass: U-I1 (balance insert/delete), U-F1 (counters), U-I2 (negative-stock setting), U-I4
-(transfer/production sums), U-I5 (`draft`), U-D0 (`batch_guard` text), walk-in reconciliation, supplier-side
-review. Open:
+| ID      | Area        | Status after the third pass                                                                                                                                                                                                                                                 |
+| ------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| U-F2    | Financial   | **Resolved by design, tested in SQLite.** Sealed posting converts every former class B rule to class A. Residual: the Worker must call the seal (fail-closed); unsealed-document report is class C. Registry: workflows.md §8.                                              |
+| U-F3    | Financial   | **Resolved by design, tested in SQLite.** `block` aborts and a reason does not help; `warn` posts only with `credit_override_reason`; per-location setting; permission to override is class W. Owner Q-44.                                                                  |
+| U-F4    | Financial   | **Verified in SQLite and BigInt; JavaScript `Number` only within bounds.** The earlier claim about "the shared TypeScript" was wrong (no money code in Phase 0). Defects F-31, F-32, F-33. Bounds need owner Q-41. See [rounding-vectors.md](rounding-vectors.md).          |
+| U-F5    | Financial   | **Specified fully and tested in SQLite** for returns, return credit, cash refund (trigger-created), expense cash rows (trigger-created). Cash refund of existing credit on account is not supported (Q-45).                                                                 |
+| U-F6    | Financial   | **Specified and tested in SQLite** (V1-V11, R12-R16b, X1-X8): customer-payment void, walk-in void cascade, return-credit voids, expenses. Corrects workflows §4.5 (F-35).                                                                                                   |
+| U-S1    | Supplier    | **Deferred from v1 by decision**: purchase returns, debit notes, supplier credit limits and cheque states. Duplicate supplier invoice number remains specified only. Opening-balance purchases and purchase line presence are now tested (T3 U1-U4).                        |
+| U-I3    | Inventory   | **Resolved by design, tested in SQLite.** Return restock, adjustment and opening-stock movements are created by `AFTER` seal triggers; a bare opening row no longer exists; the exactness trigger requires a `posted` parent.                                               |
+| U-I6    | Inventory   | **Resolved by design.** `stock_movements.seq INTEGER PRIMARY KEY AUTOINCREMENT`; "latest" = greatest `seq`. A VACUUM rowid change was **not reproducible** here; `seq` is a precaution. Tested in SQLite (B1-B6); D1: checklist D-9.                                        |
+| U-I7    | Inventory   | **Open.** The full-ledger `SUM` per write is unmeasured (checklist D-8, Q-42).                                                                                                                                                                                              |
+| U-X1    | Concurrency | **Tested in SQLite** (two writers on one invoice, one payment, the last unit, one key, four writers by 250 operations, control run). Not tested on D1 (checklist D-7).                                                                                                      |
+| U-D1…D8 | D1          | **Open.** A numbered checklist exists ([d1-validation-checklist.md](d1-validation-checklist.md)); none of it has been run. D1 compatibility is **not claimed**.                                                                                                             |
+| Doc-1   | Rounding    | **Open (cosmetic).** Two sentences in `rounding-vectors.md` are untidy (the 999 x 999 note and one paragraph in section 5). The numbers in them were verified by hand; a correction attempt was blocked by an automatic safety check and not retried. See the final report. |
+| Q-1     | Locations   | Which locations exist at the start is still an owner decision. Default kept: one factory and one outlet. The schema is unaffected.                                                                                                                                          |
+| Q-40    | Inventory   | Owner to confirm that stock is never negative.                                                                                                                                                                                                                              |
+| Q-41-46 | Owner       | New owner questions: bounds (41), volumes (42), negative cash (43), warn mode and who overrides (44), refund of credit on account (45), unsealed-document policy (46).                                                                                                      |
 
-| ID      | Area        | Issue                                                                                                                                                                                                                                                                                                                      |
-| ------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| U-F2    | Financial   | Class B rules (section 5) depend on the Worker including the guard. No database guarantee exists for them.                                                                                                                                                                                                                 |
-| U-F3    | Financial   | `credit_limit_mode` (`block` / `warn`): how `warn` is represented is undecided; the guard is described as always aborting.                                                                                                                                                                                                 |
-| U-F4    | Financial   | Rounding: the half-up formula appears in a `CHECK` and in the shared TypeScript; agreement is not yet tested with a vector.                                                                                                                                                                                                |
-| U-F5    | Financial   | Sale returns, return-credit payments, cash refunds and expense cash rows are **specified only**. Whether refund/expense cash rows are trigger-created or Worker-inserted is not decided.                                                                                                                                   |
-| U-F6    | Financial   | Customer-payment void and the walk-in void path (reverse the auto allocation, then void the payment, cash reversal row) are specified, not run; prototype #2 implemented the void-dependency trigger but no scenario used it.                                                                                              |
-| U-S1    | Supplier    | Purchase returns, debit notes, supplier credit limits and cheque states are not designed (excluded from v1). Duplicate supplier invoice number, opening-balance purchases and purchase line presence are specified only.                                                                                                   |
-| U-I3    | Inventory   | Return restock, adjustment and opening-stock movements are Worker-inserted (class B/C): exact and unique when present, not guaranteed to exist.                                                                                                                                                                            |
-| U-I6    | Inventory   | "Latest movement of the key" is defined by insertion order (implicit `rowid` in the prototype). Implicit rowids are not a stable contract (`VACUUM` may renumber tables without an `INTEGER PRIMARY KEY`). Recommended: an explicit autoincrement `seq` column on `stock_movements`. Not yet specified in the column list. |
-| U-I7    | Inventory   | The full-ledger `SUM` per write was chosen over an incremental check because a replayed old movement id passes the incremental check. Its cost is unmeasured (U-D8).                                                                                                                                                       |
-| U-X1    | Concurrency | Two writers racing on the **counter** triggers were not tested (only prototype #1's last-unit race).                                                                                                                                                                                                                       |
-| U-D1…D8 | D1          | See section 3.3. Nothing was run on D1.                                                                                                                                                                                                                                                                                    |
-| Q-1     | Locations   | Which locations exist at the start is still an owner decision. Default kept: the original scope of one factory and one outlet. The schema is unaffected.                                                                                                                                                                   |
-| Q-40    | Inventory   | Owner to confirm that stock is never negative.                                                                                                                                                                                                                                                                             |
+Other known limits (all disclosed, none hidden): prototypes use reduced schemas; transfers and supplier payments
+were not re-run under the seal design; the SQLite file lock is not D1; the Worker does not exist yet, so the
+registry's batch-shape tests are specified and unwritten; `audit_log` completeness is Worker-only; a cash account
+may go negative by design (Q-43).
 
 ## 8. Corrections log
 
 First pass (commit `e8210cb`): `workflows.md` §1 rewritten; guards and state-machine precondition; FK catalogue
-and ER regeneration (103); line discounts only; walk-in 1:1 rule; cash/movement consistency; neutral locations;
+and ER regeneration (104 relationships); line discounts only; walk-in 1:1 rule; cash/movement consistency; neutral locations;
 `atomicity-demonstration.md`; this audit.
 
-Second pass (this commit), documentation only under `docs/phase-1/`:
+Second pass (commit `2161a1c`), documentation only under `docs/phase-1/`:
 
 - `tables.md`: enforcement classes and counter-integrity sections (§1); `walk_in_sale_id`; `stock_balances`
   triggers, composite FK and `UNIQUE`; movement exactness table and creation rules; transfer and production
@@ -223,6 +261,22 @@ Second pass (this commit), documentation only under `docs/phase-1/`:
 - `workflows.md`, `access-and-audit.md`, `README.md` (D-13 to D-15), `owner-questions.md` (Q-40), `migration-plan-and-risks.md`
   (0010, K-21, K-22): aligned.
 - `atomicity-demonstration.md`: prototype #2 added.
+
+No SQL file, migration, application code, dependency or Cloudflare configuration was added or changed, and
+no Phase 0 file was touched.
+
+Third pass (this commit), documentation only under `docs/phase-1/`:
+
+- New: `rounding-vectors.md` (rules R1-R4, vectors, results, defects F-31 to F-33), `d1-validation-checklist.md`
+  (D-1 to D-14, R-1; nothing run).
+- `tables.md`: enforcement classes (A, B, C, W) and **sealed posting**; `+S` status; seal rules per document;
+  `credit_override_reason`; opening-balance rule fixed; `line_total_paisa >= 0`; exact conversion `CHECK`;
+  `stock_movements.seq`; movements created at seal; cash rows by trigger and reversal rules; settings lookup;
+  `batch_guard` no longer relied upon; line cardinalities updated.
+- `workflows.md`: sections 1, 2 (rows), 3 (P-5), 4.2, 4.4, 4.5, 7 rewritten; new 4.7 (credit modes) and
+  section 8 (posting operations registry; former class B table; mandated batch-shape tests).
+- `atomicity-demonstration.md`: prototype #3 (output, concurrency incl. control, rounding, rowid), limits.
+- `owner-questions.md`: Q-41 to Q-46. `README.md`, `migration-plan-and-risks.md`, `access-and-audit.md`: aligned.
 
 No SQL file, migration, application code, dependency or Cloudflare configuration was added or changed, and
 no Phase 0 file was touched.

@@ -69,18 +69,18 @@ invoice's location sees the invoice and the fact that it was paid by a payment r
 
 ### Defence in depth — enforced by the database regardless of who calls
 
-| Rule                                                                               | Mechanism                                                                             |
-| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Transactions only at an `operational` location with the capability                 | `BEFORE INSERT` triggers on document tables                                           |
-| A payment can only use a cash account of its own location                          | composite foreign key `(cash_account_id, location_id)`                                |
-| Posted records cannot be deleted or edited                                         | `BEFORE UPDATE/DELETE` triggers                                                       |
-| At least one active Admin                                                          | trigger on `users`                                                                    |
-| Stock cannot go negative; invoices/payments cannot be over-settled                 | `CHECK` constraints (class A)                                                         |
-| Counters (`paid`, `credited`, `unallocated`, returned quantities) cannot be forged | `BEFORE INSERT/UPDATE` triggers requiring equality with the source-row sums (class A) |
-| Stock cannot be created or changed outside the ledger                              | triggers on `stock_balances` and `stock_movements` (class A)                          |
-| A walk-in payment can only settle its own sale                                     | `walk_in_sale_id`, `CHECK`, partial unique index and triggers (class A)               |
-| Credit limit, walk-in sale paid, totals, line presence                             | guard statements: **class B, protect only a batch that includes them**                |
-| An item can only appear in the right kind of document                              | foreign keys to the typed subtype (`products` / `raw_materials`)                      |
+| Rule                                                                                        | Mechanism                                                                                                                                            |
+| ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Transactions only at an `operational` location with the capability                          | `BEFORE INSERT` triggers on document tables                                                                                                          |
+| A payment can only use a cash account of its own location                                   | composite foreign key `(cash_account_id, location_id)`                                                                                               |
+| Posted records cannot be deleted or edited                                                  | `BEFORE UPDATE/DELETE` triggers                                                                                                                      |
+| At least one active Admin                                                                   | trigger on `users`                                                                                                                                   |
+| Stock cannot go negative; invoices/payments cannot be over-settled                          | `CHECK` constraints (class A)                                                                                                                        |
+| Counters (`paid`, `credited`, `unallocated`, returned quantities) cannot be forged          | `BEFORE INSERT/UPDATE` triggers requiring equality with the source-row sums (class A)                                                                |
+| Stock cannot be created or changed outside the ledger                                       | triggers on `stock_balances` and `stock_movements` (class A)                                                                                         |
+| A walk-in payment can only settle its own sale                                              | `walk_in_sale_id`, `CHECK`, partial unique index and triggers (class A)                                                                              |
+| Credit limit, walk-in sale paid, totals, line presence, return totals, production materials | **seal triggers: class A, enforced by the database on every write path** (the Worker must still call the seal; omitting it leaves an inert document) |
+| An item can only appear in the right kind of document                                       | foreign keys to the typed subtype (`products` / `raw_materials`)                                                                                     |
 
 ### Sessions and credentials
 
@@ -173,7 +173,9 @@ marked ★. "Default" is the proposed Operator default; the Admin can change it.
    location-scoped documents, access to the document's location.
 2. The Worker runs **one batch**. The dependency rules below are enforced **by triggers on the
    `status` change inside that batch**, not by a Worker check beforehand (a check beforehand is a race).
-   Ordering is: precondition guard (document is still `posted`), reverse active allocations, then set `status = 'void'` with
+   Ordering is: reverse each active allocation with an explicit statement (the void is **refused** while any
+   is active; it does not reverse them itself), then set `status = 'void'` (a state-machine trigger refuses it
+   unless the document is `posted`, or `unsealed` for an abandoned document) with
    `voided_at`, `voided_by`, `void_reason`. Triggers insert **reversal rows** (negative of the original)
    for every stock movement and cash transaction with `reverses_*_id`, and refuse the void if a
    dependency rule fails (the whole batch rolls back). The batch ends with the `audit_log` row with
@@ -199,17 +201,18 @@ A time window (for example "only within 7 days unless Admin") is a setting, not 
 
 ### Preventing duplicate financial transactions
 
-| Threat                                     | Defence                                                                                            |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| Double-click / network retry / page reload | `idempotency_key` `UNIQUE` on every posting table; the retry returns the original document         |
-| Two documents with one number              | `doc_no UNIQUE`, number allocated inside the batch                                                 |
-| One payment posting two cash rows          | partial unique indexes on `cash_transactions` per source document                                  |
-| One line issuing stock twice               | partial unique indexes on `stock_movements (source, movement_type)`                                |
-| Reversing something twice                  | `UNIQUE (reverses_movement_id)`, `UNIQUE (reverses_transaction_id)`, and the one-way status change |
-| Same supplier invoice entered twice        | partial unique `(supplier_id, supplier_invoice_no)` among posted purchases                         |
-| Over-settling an invoice or payment        | `CHECK` constraints on the counters + serialised D1 writes                                         |
-| Void racing with a new allocation          | void-dependency trigger evaluated inside the same batch, never a Worker pre-check                  |
-| Repeating a state change (0-row `UPDATE`)  | precondition guard first in the batch (a 0-row update is not an error)                             |
+| Threat                                     | Defence                                                                                                           |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| Double-click / network retry / page reload | `idempotency_key` `UNIQUE` on every posting table; the retry returns the original document                        |
+| Two documents with one number              | `doc_no UNIQUE`, number allocated inside the batch                                                                |
+| One payment posting two cash rows          | partial unique indexes on `cash_transactions` per source document                                                 |
+| One line issuing stock twice               | partial unique indexes on `stock_movements (source, movement_type)`                                               |
+| Reversing something twice                  | `UNIQUE (reverses_movement_id)`, `UNIQUE (reverses_transaction_id)`, and the one-way status change                |
+| Same supplier invoice entered twice        | partial unique `(supplier_id, supplier_invoice_no)` among posted purchases                                        |
+| Over-settling an invoice or payment        | `CHECK` constraints on the counters + serialised D1 writes                                                        |
+| Void racing with a new allocation          | void-dependency trigger evaluated inside the same batch, never a Worker pre-check                                 |
+| Repeating a state change (0-row `UPDATE`)  | state-machine triggers abort on any other status write, same-status writes included (`bad_state`)                 |
+| Audit rows for every posting               | **Not enforced by the database** (class W): the Worker writes `audit_log`; completeness is a reconciliation check |
 
 ### Backups and recovery
 

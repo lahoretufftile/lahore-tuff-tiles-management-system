@@ -1,8 +1,12 @@
-# Atomicity demonstration (two throwaway prototypes)
+# Atomicity demonstration (three throwaway prototypes)
 
 **PROPOSAL — evidence, not implementation.** This appendix shows that the posting design in
 [workflows.md §1](workflows.md#1-atomic-posting-pattern-d1) prevents partial posting **when every invariant
 is enforced inside the batch**, and shows what goes wrong when it is not.
+
+> **Read this first.** Prototypes #1 and #2 model the earlier guard design and are kept as history. The
+> current rules are demonstrated by **prototype #3** (last section); where they differ, prototype #3 and
+> [tables.md](tables.md) win.
 
 ## What was run, and what that does and does not prove
 
@@ -450,3 +454,312 @@ error text reaches the Worker, trigger firing order and nesting limits, migratio
 composite foreign keys in batches, whether trigger-fired writes count towards per-invocation limits, and the
 cost of the recomputed sums at real volumes. The prototype foreign keys were on (`PRAGMA foreign_keys=ON`);
 D1's own foreign-key behaviour was not checked.
+
+---
+
+## Prototype #3 (third pass: sealed posting, returns, voids, concurrency, rounding)
+
+Prototypes #1 and #2 above model the **earlier guard design** (class B guards, `rowid` ordering, a bare opening
+row, `draft` for transfers). Where they disagree with prototype #3, prototype #3 and the current tables.md win.
+Prototype #3 replaces the guard rules; it did **not** re-run transfers or supplier payments (still covered by #2).
+Everything was run on SQLite 3.53.1 with the same D1-style batch emulation (one transaction, any error rolls back
+everything, a zero-row statement is not an error). The schema is reduced (it models the columns each rule
+needs, using the real `business_settings(id, setting_key, location_id, value_json)` shape) and is **not** in the
+repository. **Nothing here ran on D1.**
+
+### The seal trigger, as run (sales; excerpt, the long credit expression is shortened)
+
+```sql
+CREATE TRIGGER s_state BEFORE UPDATE OF status ON sales
+ WHEN NOT((OLD.status='unsealed' AND NEW.status IN('posted','void')) OR (OLD.status='posted' AND NEW.status='void'))
+ BEGIN SELECT RAISE(ABORT,'bad_state'); END;                      -- same-status writes abort too
+CREATE TRIGGER s_seal BEFORE UPDATE OF status ON sales WHEN OLD.status='unsealed' AND NEW.status='posted' BEGIN
+  SELECT CASE
+   WHEN NEW.sale_type='sale' AND NOT EXISTS(SELECT 1 FROM sale_items WHERE sale_id=NEW.id) THEN RAISE(ABORT,'sale_has_no_lines')
+   WHEN NEW.sale_type='opening_balance' AND EXISTS(SELECT 1 FROM sale_items WHERE sale_id=NEW.id) THEN RAISE(ABORT,'opening_balance_has_lines')
+   WHEN NEW.sale_type='sale' AND (NEW.subtotal_paisa<>(SELECT SUM(line_total_paisa+line_discount_paisa) FROM sale_items WHERE sale_id=NEW.id)
+        OR NEW.discount_paisa<>(SELECT SUM(line_discount_paisa) FROM sale_items WHERE sale_id=NEW.id)
+        OR NEW.total_paisa<>(SELECT SUM(line_total_paisa) FROM sale_items WHERE sale_id=NEW.id)) THEN RAISE(ABORT,'total_mismatch')
+   WHEN NEW.customer_id IS NULL AND NEW.paid_paisa<>NEW.total_paisa THEN RAISE(ABORT,'walk_in_not_paid_in_full')
+   -- discounts_disabled, credit_not_allowed, then:
+   WHEN <unpaid remainder> AND <balance after this sale> > <credit_limit> AND <credit_limit_mode, location row else company row, default 'block'> = 'block'
+        THEN RAISE(ABORT,'credit_limit_exceeded')
+   WHEN <same condition> AND NEW.credit_override_reason IS NULL THEN RAISE(ABORT,'credit_override_required')
+  END;
+END;
+CREATE TRIGGER s_seal_do AFTER UPDATE OF status ON sales WHEN OLD.status='unsealed' AND NEW.status='posted' BEGIN
+  INSERT INTO stock_movements(id,location_id,item_id,bucket,movement_type,quantity_milli,sale_item_id)
+  SELECT i.id,NEW.location_id,i.item_id,'on_hand','sale_issue',-i.base_qty_milli,i.id FROM sale_items i WHERE i.sale_id=NEW.id;
+END;
+```
+
+`stock_movements` uses `seq INTEGER PRIMARY KEY AUTOINCREMENT` and the balance triggers pick the latest movement
+with `ORDER BY seq DESC LIMIT 1`.
+
+### Single-writer run (captured output, `output3.txt`)
+
+```text
+== SEALED POSTING: sales ==
+[SL1 sale with no lines cannot be sealed] expect=sale_has_no_lines: PASS  ROLLED BACK -> sale_has_no_lines
+[SL2 header total differs from the lines] expect=total_mismatch: PASS  ROLLED BACK -> total_mismatch
+[SL3 direct INSERT with status 'posted' is refused] expect=document_not_unsealed: PASS  ROLLED BACK -> document_not_unsealed
+[SL4 line added to an already sealed sale] expect=ok: PASS  COMMITTED
+[SL4b ... now try to add a line] expect=document_not_unsealed: PASS  ROLLED BACK -> document_not_unsealed
+   after S1 (1.000 tile sold at 40000/unit => 40000): TILE LA = 9000 (expect 9000)
+[SL5 Worker forgets the seal: batch commits but the sale is inert] expect=ok: PASS  COMMITTED
+   S2 status: unsealed | TILE LA still 9000 (unchanged: an unsealed sale moves no stock) | recon unsealed count: 1
+[SL5b seal it later (the same single UPDATE)] expect=ok: PASS  COMMITTED
+[SL5c seal again] expect=bad_state: PASS  ROLLED BACK -> bad_state
+[SL6 walk-in sale with no payment cannot be sealed] expect=walk_in_not_paid_in_full: PASS  ROLLED BACK -> walk_in_not_paid_in_full
+[SL7 walk-in sale with its payment seals] expect=ok: PASS  COMMITTED
+[SL7b walk-in payment with wrong amount] expect=walk_in_payment_mismatch: PASS  ROLLED BACK -> walk_in_payment_mismatch
+[SL8 credit sale to a customer without credit] expect=credit_not_allowed: PASS  ROLLED BACK -> credit_not_allowed
+[SL8b same customer, paid in full at sale time] expect=ok: PASS  COMMITTED
+   C1 limit 100000; posted balance of C1 so far: 0
+[SL9 block mode: sale pushing C1 over the limit] expect=credit_limit_exceeded: PASS  ROLLED BACK -> credit_limit_exceeded
+[SL9b block mode: a stated override reason does NOT help] expect=credit_limit_exceeded: PASS  ROLLED BACK -> credit_limit_exceeded
+[SL10 warn mode, no reason] expect=credit_override_required: PASS  ROLLED BACK -> credit_override_required
+[SL10b warn mode, reason too short (CHECK)] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: credit_override_reason IS NULL OR length(trim(credit_override_reason))>=5
+[SL11 warn mode, reason given -> posts (flagged by its reason)] expect=ok: PASS  COMMITTED
+[SL12b a per-location row ('warn' for LA) overrides the company-wide 'block'] expect=ok: PASS  COMMITTED
+[SL12 back in block mode the same sale is refused] expect=credit_limit_exceeded: PASS  ROLLED BACK -> credit_limit_exceeded
+[SL13 discounts switched off, sale carries a discount] expect=discounts_disabled: PASS  ROLLED BACK -> discounts_disabled
+[SL14 line discount larger than the line (CHECK line_total>=0)] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: line_total_paisa>=0
+[SL15 oversell: seal fails, whole batch rolls back, nothing remains] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: quantity_milli>=0
+   E10 rows left: 0 (0 = nothing posted, not even the unsealed header)
+[SL16 abandon an unsealed sale (void)] expect=ok: PASS  COMMITTED
+[SL17 retry with the same idempotency key] expect=fail: PASS  ROLLED BACK -> UNIQUE constraint failed: sales.idempotency_key
+[SL18 opening-balance sale that has a line] expect=opening_balance_has_lines: PASS  ROLLED BACK -> opening_balance_has_lines
+[SL18b opening-balance sale (no lines) seals] expect=ok: PASS  COMMITTED
+[SL19 edit the header of a posted sale] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[SL20 edit a posted line] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[SL20b delete a posted line] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+   -- after sales: all 15 queries return 0
+
+== stock_balances / ledger with explicit seq ==
+[B1 direct INSERT into stock_balances] expect=fail: PASS  ROLLED BACK -> balance_not_from_ledger
+[B2 direct UPDATE of a balance] expect=balance_not_from_ledger: PASS  ROLLED BACK -> balance_not_from_ledger
+[B3 direct DELETE of a balance] expect=balance_delete_forbidden: PASS  ROLLED BACK -> balance_delete_forbidden
+[B4 point last_movement_id at an older movement] expect=fail: PASS  ROLLED BACK -> balance_not_from_ledger
+[B5 forged movement] expect=movement_inconsistent: PASS  ROLLED BACK -> movement_inconsistent
+[B5b movement of type opening_balance without an adjustment document] expect=movement_inconsistent: PASS  ROLLED BACK -> movement_inconsistent
+[B5c sale_issue movement duplicated for a posted line] expect=fail: PASS  ROLLED BACK -> UNIQUE constraint failed: stock_movements.sale_item_id, stock_movements.movement_type
+[B6 edit / delete the ledger] expect=ledger_append_only: PASS  ROLLED BACK -> ledger_append_only
+   seq strictly increasing in insertion order: True | last seq 8
+
+== sale returns, refunds, return credit ==
+   R0: total 30000 paid 0
+[R1 return without lines] expect=return_has_no_lines: PASS  ROLLED BACK -> return_has_no_lines
+[R2 return more than was sold] expect=fail: PASS  ROLLED BACK -> return_exceeds_sold
+[R3 line credit not the proportional amount] expect=return_credit_mismatch: PASS  ROLLED BACK -> return_credit_mismatch
+[R4 return total differs from the lines] expect=return_total_mismatch: PASS  ROLLED BACK -> return_total_mismatch
+[R5 split of the credit does not add up (CHECK)] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: total_credit_paisa=credit_to_invoice_paisa+refund_cash_paisa+credit_on_account_paisa
+[R6 walk-in sale: credit on account refused (CHECK)] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: customer_id IS NOT NULL OR (credit_on_account_paisa=0 AND credit_to_invoice_paisa=0)
+[R6b walk-in sale: cash refund only] expect=ok: PASS  COMMITTED
+   walk-in refund cash row: [('customer_refund', -2000)] | TILE LA 5350
+[R7 valid return: 1.000 back = 10000 -> invoice 4000, cash 3000, credit on account 3000] expect=ok: PASS  COMMITTED
+   R0 credited: 4000 | line returned qty/credit: (1000, 10000) | refund cash row: [(-3000,)] | return_credit payment: [(3000, 3000, 'return_credit')]
+[R8 forge a return_credit payment by hand (return RT7 already has one)] expect=fail: PASS  ROLLED BACK -> UNIQUE constraint failed: customer_payments.sale_return_id
+[R8b forge a return_credit payment for a return with no credit on account] expect=ok: PASS  COMMITTED
+[R8c ... then insert a return_credit payment for RT8 by hand] expect=return_credit_mismatch: PASS  ROLLED BACK -> return_credit_mismatch
+[R9 hand-made cash row for a refund that is not on the return] expect=fail: PASS  ROLLED BACK -> cash_row_inconsistent
+[R10 damaged_writeoff creates no stock] expect=ok: PASS  COMMITTED
+   restock movements for RT10: 0 (expect 0)
+[R11 allocate the return-credit payment to another invoice of C4] expect=ok: PASS  COMMITTED
+[R12 void return RT7 while its credit is partly used] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[R12b reverse the allocation, then void RT7 (one batch)] expect=ok: PASS  COMMITTED
+   after RT7 void: R0 credited 0 | line returned (500, 5000) | cash rows RT7: [(-3000,), (3000,)] | return_credit payment status: [('void',)]
+[R13 void the return twice] expect=bad_state: PASS  ROLLED BACK -> bad_state
+[R14 void a sale that still has a posted return] expect=void_blocked_active_returns: PASS  ROLLED BACK -> void_blocked_active_returns
+[R15 return against an unsealed/void sale] expect=return_sale_mismatch: PASS  ROLLED BACK -> return_sale_mismatch
+[R16 return with credit on account that stays posted] expect=ok: PASS  COMMITTED
+[R16b direct void of its return_credit payment] expect=return_credit_void_via_return: PASS  ROLLED BACK -> return_credit_void_via_return
+[R17 setup: 2.000 MUG found at LA] expect=ok: PASS  COMMITTED
+[R17b return 1.000 MUG (restock) -> stock 1000] expect=ok: PASS  COMMITTED
+   MUG LA 0 (sold on: 0)
+[R17c void the return: its restock cannot be reversed (stock would go negative)] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: quantity_milli>=0
+   -- after returns: all 15 queries return 0
+   recon after returns: {}
+
+== customer payment voids and walk-in voids ==
+[V1 void a payment that has an active allocation] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[V2 reverse the allocation, then void the payment -> cash reversal] expect=ok: PASS  COMMITTED
+   VP1 cash rows: [('customer_receipt', 2000, 0), ('reversal', -2000, 1)] | V1 paid: 0
+[V3 void a payment twice] expect=bad_state: PASS  ROLLED BACK -> bad_state
+[V4 un-void (void -> posted)] expect=bad_state: PASS  ROLLED BACK -> bad_state
+[V5 edit amount of a posted payment] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[V6 void a customer sale with an active allocation] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[V7 void the walk-in payment on its own (sale still posted)] expect=walk_in_payment_void_via_sale: PASS  ROLLED BACK -> walk_in_payment_void_via_sale
+[V8 reverse the walk-in allocation on its own] expect=walk_in_allocation_fixed: PASS  ROLLED BACK -> walk_in_allocation_fixed
+[V9 void the walk-in sale -> allocation reversed, payment voided, cash reversed, stock restored] expect=ok: PASS  COMMITTED
+   W5: ('void', 0) | WP5: ('void', 4000) | WP5 cash: [(4000,), (-4000,)] | W5 stock lines reversed: 1
+[V10 void the walk-in sale again] expect=bad_state: PASS  ROLLED BACK -> bad_state
+[V10b walk-in sale W2 has a posted return, so it cannot be voided] expect=void_blocked_active_returns: PASS  ROLLED BACK -> void_blocked_active_returns
+[V11 walk-in sale with a posted return cannot be voided] expect=void_blocked_active_returns: PASS  ROLLED BACK -> void_blocked_active_returns
+
+== expenses ==
+[X1 expense posts and creates its cash row] expect=ok: PASS  COMMITTED
+   EX1 cash: [('expense', -2500)]
+[X2 hand-made duplicate cash row for the expense] expect=fail: PASS  ROLLED BACK -> UNIQUE constraint failed: cash_transactions.expense_id
+[X3 hand-made cash row with the wrong amount] expect=fail: PASS  ROLLED BACK -> cash_row_inconsistent
+[X4 edit expense amount] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[X5 void expense -> exact cash reversal] expect=ok: PASS  COMMITTED
+   EX1 cash: [('expense', -2500), ('reversal', 2500)]
+[X6 void expense twice] expect=bad_state: PASS  ROLLED BACK -> bad_state
+[X7 cash reversal for an expense that is NOT void] expect=fail: PASS  ROLLED BACK -> cash_row_inconsistent
+[X8 expense with no balance in the cash account (cash may go negative: open question Q-43)] expect=ok: PASS  COMMITTED
+
+== purchases, adjustments, production (sealed) ==
+[U1 purchase with no lines cannot be sealed] expect=purchase_has_no_lines: PASS  ROLLED BACK -> purchase_has_no_lines
+[U2 purchase header total != lines] expect=total_mismatch: PASS  ROLLED BACK -> total_mismatch
+[U3 purchase seals and receives stock] expect=ok: PASS  COMMITTED
+   CEMENT LA 49000 (expect 50000-1000 sold? see S4 line -> then +1000)
+[U4 void purchase -> reversal] expect=ok: PASS  COMMITTED
+[A1 adjustment without lines] expect=adjustment_has_no_lines: PASS  ROLLED BACK -> adjustment_has_no_lines
+[A2 second opening-stock document for the same location] expect=fail: PASS  ROLLED BACK -> UNIQUE constraint failed: stock_adjustments.location_id
+[A3 opening stock with a negative line] expect=opening_stock_negative: PASS  ROLLED BACK -> opening_stock_negative
+[A4 write-off of 100 units (adjustment_out) posts and moves stock] expect=ok: PASS  COMMITTED
+[A5 write-off larger than stock] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: quantity_milli>=0
+[A6 hand-made adjustment movement for a posted adjustment (duplicate)] expect=fail: PASS  ROLLED BACK -> UNIQUE constraint failed: stock_movements.adjustment_item_id, stock_movements.movement_type
+[P1 production batch with no materials cannot be sealed] expect=production_no_materials: PASS  ROLLED BACK -> production_no_materials
+[P2 batch + usage (actual 1200, wastage 200) + output 800] expect=ok: PASS  COMMITTED
+   PB1 movements: [('production_output', 800), ('production_consume', -1000), ('production_wastage', -200)]
+[P3 usage added after seal] expect=document_not_unsealed: PASS  ROLLED BACK -> document_not_unsealed
+[P4 void batch after its output was sold] expect=ok: PASS  COMMITTED
+[P4b ... void PB2 (output already sold)] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: quantity_milli>=0
+[P5 void PB1 -> reversal rows] expect=ok: PASS  COMMITTED
+
+== final reconciliation of the single-threaded run ==
+   -- final: all 15 queries return 0
+
+SINGLE-WRITER SUMMARY: 98 scenarios, 98 as expected, unexpected: []
+```
+
+### Concurrency run (captured output)
+
+Each writer has its own connection to one file database, uses `BEGIN IMMEDIATE` with a busy timeout, and a
+barrier releases both writers at once. **SQLite's file lock is a stand-in for D1's serialisation, not a
+demonstration of it.** The control experiment removes the over-settlement `CHECK`; it must show violations, which
+proves the experiment can fail.
+
+```text
+[X1 two payments race for one invoice] rounds=150: exactly one writer committed in 150; both committed 0; neither 0 -> PASS | loser's error: {'CHECK constraint failed': 150}
+   invoice paid_paisa values seen: [6000] | recon: all 0
+[X2 one payment raced against two invoices] rounds=150: exactly one writer committed in 150; both committed 0; neither 0 -> PASS | loser's error: {'CHECK constraint failed': 150}
+   payment unallocated values seen: [2000] | recon: all 0
+[X3 last unit sold by two writers] rounds=150: exactly one writer committed in 150; both committed 0; neither 0 -> PASS | loser's error: {'CHECK constraint failed': 150} | negative balances: 0
+   leftover unsealed sales (a loser's rolled-back batch leaves nothing): 0 | recon: all 0
+[X4 same idempotency key from two writers] rounds=150: exactly one writer committed in 150; both committed 0; neither 0 -> PASS | loser's error: {'UNIQUE constraint failed': 150}
+   documents per key: [1] | recon: all 0
+[X5 four writers x 250 random operations] outcomes by operation:
+   sell          committed  132  rejected by the database    0  (nothing to act on: 0)
+   pay           committed  128  rejected by the database    0  (nothing to act on: 0)
+   reverse       committed  125  rejected by the database    0  (nothing to act on: 7)
+   void_sale     committed   74  rejected by the database   31  (nothing to act on: 4)
+   return        committed  114  rejected by the database    6  (nothing to act on: 1)
+   void_return   committed  103  rejected by the database    0  (nothing to act on: 17)
+   expense       committed  122  rejected by the database    0  (nothing to act on: 0)
+   void_payment  committed   83  rejected by the database   49  (nothing to act on: 4)
+   rejection reasons: {'void_blocked_active_allocations': 71, 'void_blocked_active_returns': 9, 'return_exceeds_invoice': 6}
+   unsealed documents left: 0 | reconciliation after the run: all 15 queries return 0
+   committed documents: sales 140 returns 114 payments 163 movements 434
+[X1-control, CHECK removed] both writers committed in 60/60 rounds; invoices over-settled: 60 -> violation detected, so the experiment can fail
+
+CONCURRENCY SUMMARY: 6 experiments, 6 as expected, unexpected: []
+```
+
+### Rounding and `rowid` results (details in [rounding-vectors.md](rounding-vectors.md))
+
+```text
+vectors: 10037 (37 fixed + 10000 random); within proposed bounds (qty<=1e8, price<=1e7): 10034
+SQLite integer division vs exact half-up reference : 0 mismatches
+JS BigInt vs reference                              : 0 mismatches
+JS Number (Math.floor((q*p+500)/1000)) vs reference : 0 mismatches overall; within proposed bounds: 0
+  products beyond 2^53 (JS Number unsafe) in the vector set: 3
+  largest in-bounds product q*p+500: 1000000000000500 < 2^53 = 9007199254740992
+  first out-of-bounds Number mismatches: []
++Q conversion cases: 693; exact ties (remainder exactly half): 79
+  current CHECK abs(base*den-entered*num)*2<=den accepts TWO different base values in 79 cases (every exact tie)
+  proposed exact CHECK base=(2*e*n+den)/(2*den) differs from the reference in 0 cases
+cumulative-difference return credit: 176 random split sets; sum of partial credits != line total in 0
+stress in proposed bounds   (n, SQLite, BigInt, Number floor-divide, Number remainder-form mismatches): (90000, 0, 0, 0, 0)
+stress beyond 2^53 products (n, SQLite, BigInt, Number floor-divide, Number remainder-form mismatches): (90000, 0, 0, 1778, 16198)
+
+FIXED VECTORS (qty_milli, unit_price_paisa -> expected gross_paisa):
+             1          1 -> 0
+             1        499 -> 0
+             1        500 -> 1
+             1        501 -> 1
+             1        999 -> 1
+             1       1000 -> 1
+             2        250 -> 1
+             2        249 -> 0
+             3        167 -> 1
+             3        166 -> 0
+             7        143 -> 1
+           333          3 -> 1
+           500          1 -> 1
+           499          1 -> 0
+           501          1 -> 1
+          1000          1 -> 1
+          1000       1000 -> 1000
+          1500        333 -> 500
+          2500        100 -> 250
+           999        999 -> 998
+         12345       6789 -> 83810
+             1          1 -> 0
+           250          2 -> 1
+           250          1 -> 0
+             1          2 -> 0
+             2          1 -> 0
+             5        100 -> 1
+             5         99 -> 0
+     100000000   10000000 -> 1000000000000
+     100000000    9999999 -> 999999900000
+      99999999   10000000 -> 999999990000
+     100000000          1 -> 100000
+             1   10000000 -> 10000
+     100000000        499 -> 49900000
+     999999999   10000000 -> 9999999990000
+    1000000000  100000000 -> 100000000000000
+    1000000000 1000000000 -> 1000000000000000
+```
+
+```text
+implicit rowid (TEXT PK table) before VACUUM: [('M1', 1), ('M4', 4), ('M5', 5), ('M6', 6), ('M7', 7)]
+                               after VACUUM: [('M1', 1), ('M4', 4), ('M5', 5), ('M6', 6), ('M7', 7)] -> unchanged
+explicit seq (INTEGER PRIMARY KEY AUTOINCREMENT) before: [('M1', 1), ('M4', 4), ('M5', 5), ('M6', 6), ('M7', 7)]
+                                          after : [('M1', 1), ('M4', 4), ('M5', 5), ('M6', 6), ('M7', 7)] -> unchanged
+```
+
+### Prototype #3 results by rule
+
+| Rule (class)                                              | Scenarios            | Result      |
+| --------------------------------------------------------- | -------------------- | ----------- |
+| Sale seal: lines, totals, forgotten seal, forged `posted` | SL1-SL5c, SL19-SL20b | as expected |
+| Walk-in paid in full, wrong payment amount                | SL6-SL7b             | as expected |
+| Credit `block`, `warn`, reason, per-location override     | SL8-SL12b            | as expected |
+| Discounts, `line_total >= 0`, oversell rollback           | SL13-SL15            | as expected |
+| Abandon, idempotent retry, opening-balance sale           | SL16-SL18b           | as expected |
+| Balance equals ledger, forged and duplicate movements     | B1-B6                | as expected |
+| Returns, refunds, return credit, voids                    | R1-R17c              | as expected |
+| Customer payment and walk-in voids                        | V1-V11               | as expected |
+| Expenses                                                  | X1-X8                | as expected |
+| Purchases, adjustments and opening stock, production      | U1-U4, A1-A6, P1-P5  | as expected |
+| Concurrency (two-writer counters, last unit, key, 4x250)  | X1-X5 and control    | as expected |
+
+**Total:** 98 single-writer scenarios and 6 concurrency experiments, no unexpected result; the 15 reconciliation
+queries return 0 after both runs.
+
+### What prototype #3 does not prove
+
+- Nothing ran on D1 (trigger order and recursion, error delivery, migrations containing triggers, limits,
+  latency): see [d1-validation-checklist.md](d1-validation-checklist.md).
+- The schema is reduced, not the real 45-table schema, and transfers and supplier payments were not re-run.
+- SQLite's lock is not D1's write serialisation.
+- The cost of the recomputed `SUM`s at real volume was not measured (checklist D-8).
+- The Worker was not written, so "the Worker calls the seal" is untested; the batch-shape tests in
+  [workflows.md section 8](workflows.md#8-posting-operations-registry-what-each-worker-operation-must-include) are specified, not built.
+- The SQLite warning that an implicit `rowid` may change on `VACUUM` was **not reproduced** (above); `seq` is a precaution.
+- A typing finding: `json_extract` returns an INTEGER for a JSON number, so comparing it with `'0'` failed until
+  the seal trigger used `CAST(... AS TEXT)`. Settings read by triggers must be tested on D1 (checklist D-11).
