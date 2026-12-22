@@ -86,7 +86,7 @@ the same way.
 
 Prototypes #1 and #2 (earlier guard design): batch atomicity, `stock_balances` hardening, counter forgery,
 walk-in structure, transfers, production, supplier payments and allocations (50 scenarios in #2).
-**Prototype #3 (current design, 108 single-writer scenarios and 6 concurrency experiments):** sealed posting for
+**Prototype #3 (current design, 240 single-writer scenarios and 6 concurrency experiments):** sealed posting for
 sales, purchases, returns, adjustments and production; credit `block` / `warn` / override including a per-location
 setting; walk-in paid in full and walk-in void cascade; sale returns with restock, cash refund and return credit,
 return voids; customer-payment voids; expenses; opening stock; `seq`-ordered balances; two writers on one invoice,
@@ -293,3 +293,12 @@ Fourth commit (review follow-up), documentation only:
   allocations and walk-in payments need a `posted` sale; purchases pay after their seal. Prototype #3 now has 108
   scenarios (new US1-US7) and 16 reconciliation queries. `tables.md`, `workflows.md` (4.2, registry rows 1, 2, 9),
   `atomicity-demonstration.md`, `d1-validation-checklist.md`, `owner-questions.md` (Q-46), `migration-plan-and-risks.md` aligned.
+
+Fifth commit (three outstanding prototype test groups), documentation only; the prototype is a scratch file outside the repository:
+
+- **Group 1, receipt fields (RC1-RC28b, 46 checks):** amount, payment id, method, cash account and reference travel from the sale header to the payment, allocation and cash row; every header omission or inconsistency is refused (combined `CHECK`, composite foreign key); header and payment are frozen; voids and cascades reverse in the original account. All as expected.
+- **Group 2, unsealed purchase and supplier-payment ordering (SU1-SU23, 27 checks):** supplier payments and allocations are now modelled in prototype #3. Payment before the seal is refused and rolls the purchase back; seal, then payment, then allocation commits; wrong void order is refused. All as expected.
+- **Group 3, incomplete and mis-ordered Worker batches (WB1-WB54, 59 checks)** over registry rows 1-9, 12, 14 (adjustment) and 16 (sale, walk-in, customer payment, reverse allocation, payment void, sale void, return, return void, purchase + supplier payment, production, adjustment, expense): omitted or reordered steps either abort the whole batch or leave an inert `unsealed` document with nothing recorded. All as expected.
+- Totals: 240 single-writer scenarios (no unexpected), 22 reconciliation queries (all 0), concurrency 6/6, prototype #2 50/50, prototype #1 rc 0.
+- **Not tested, and why:** registry row 15 (transfers; not modelled in #3, covered only by #2), row 13 (void production as a batch shape; the void itself is in P4/P5), rows 17-18 and opening stock (no batch shape of interest, or not modelled), rows 10-11 only through SU14-SU22 rather than WB shapes; `audit_log`, document numbers, idempotency-key omission, permissions, location scope (class W, not modelled in the prototype); anything on D1.
+- New finding: none in the design. Two behaviours are inherent and documented: a forgotten seal commits an inert document silently (WB4), and a seal sent before its header is a silent zero-row no-op (WB7); both need the Worker to send the seal and check the changed-row count.

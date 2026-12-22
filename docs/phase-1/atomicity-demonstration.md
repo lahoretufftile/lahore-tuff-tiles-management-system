@@ -459,9 +459,9 @@ D1's own foreign-key behaviour was not checked.
 
 ## Prototype #3 (third pass: sealed posting, returns, voids, concurrency, rounding)
 
-Prototype #3 first ran 98 scenarios; a review then found that an unsealed sale could still hold an allocated payment, the design was changed (the seal creates the receipt) and the prototype now has 108 scenarios. Prototypes #1 and #2 above model the **earlier guard design** (class B guards, `rowid` ordering, a bare opening
+Prototype #3 first ran 98 scenarios; a review then found that an unsealed sale could still hold an allocated payment, the design was changed (the seal creates the receipt) and the prototype had 108 scenarios. A further review asked for three outstanding test groups (receipt fields, unsealed-purchase and supplier-payment ordering, incomplete and mis-ordered Worker batches); they were added and the prototype now has **240 scenarios** (108 earlier + 46 RC + 27 SU + 59 WB), and now also models supplier payments, supplier allocations, `cash_accounts` and the receipt method, account and reference. Prototypes #1 and #2 above model the **earlier guard design** (class B guards, `rowid` ordering, a bare opening
 row, `draft` for transfers). Where they disagree with prototype #3, prototype #3 and the current tables.md win.
-Prototype #3 replaces the guard rules; it did **not** re-run transfers or supplier payments (still covered by #2).
+Prototype #3 replaces the guard rules; it did **not** re-run transfers (still covered by #2). Supplier payments are now modelled in #3 (group 2) in the sealed-purchase form.
 Everything was run on SQLite 3.53.1 with the same D1-style batch emulation (one transaction, any error rolls back
 everything, a zero-row statement is not an error). The schema is reduced (it models the columns each rule
 needs, using the real `business_settings(id, setting_key, location_id, value_json)` shape) and is **not** in the
@@ -520,7 +520,11 @@ with `ORDER BY seq DESC LIMIT 1`.
 [US2 hand-made payment + allocation aimed at the unsealed sale S9] expect=allocation_not_allowed: PASS  ROLLED BACK -> allocation_not_allowed
 [US3 hand-made walk-in payment for an unsealed walk-in sale] expect=walk_in_payment_mismatch: PASS  ROLLED BACK -> walk_in_payment_mismatch
 [US4 receipt larger than the sale total (CHECK)] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: receipt_paisa<=total_paisa AND (receipt_paisa>0)=(receipt_payment_id IS NOT NULL)
+    AND (receipt_paisa>0)=(receipt_method IS NOT NULL) AND (receipt_paisa>0)=(receipt_cash_account_id IS NOT NULL)
+    AND (receipt_paisa>0 OR receipt_reference_no IS NULL) AND (receipt_reference_no IS NULL OR length(trim(receipt_reference_no))>0)
 [US4b receipt amount without a payment id (CHECK)] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: receipt_paisa<=total_paisa AND (receipt_paisa>0)=(receipt_payment_id IS NOT NULL)
+    AND (receipt_paisa>0)=(receipt_method IS NOT NULL) AND (receipt_paisa>0)=(receipt_cash_account_id IS NOT NULL)
+    AND (receipt_paisa>0 OR receipt_reference_no IS NULL) AND (receipt_reference_no IS NULL OR length(trim(receipt_reference_no))>0)
 [US5 abandon the unsealed sale S9 (nothing to reverse)] expect=ok: PASS  COMMITTED
 [US5b ... and W9] expect=ok: PASS  COMMITTED
 [US6 sale with a receipt is sealed: payment, allocation and cash row appear together] expect=ok: PASS  COMMITTED
@@ -552,7 +556,7 @@ with `ORDER BY seq DESC LIMIT 1`.
 [SL19 edit the header of a posted sale] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
 [SL20 edit a posted line] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
 [SL20b delete a posted line] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
-   -- after sales: all 16 queries return 0
+   -- after sales: all 22 queries return 0
 
 == stock_balances / ledger with explicit seq ==
 [B1 direct INSERT into stock_balances] expect=fail: PASS  ROLLED BACK -> balance_not_from_ledger
@@ -596,7 +600,7 @@ with `ORDER BY seq DESC LIMIT 1`.
 [R17b return 1.000 MUG (restock) -> stock 1000] expect=ok: PASS  COMMITTED
    MUG LA 0 (sold on: 0)
 [R17c void the return: its restock cannot be reversed (stock would go negative)] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: quantity_milli>=0
-   -- after returns: all 16 queries return 0
+   -- after returns: all 22 queries return 0
    recon after returns: {}
 
 == customer payment voids and walk-in voids ==
@@ -647,10 +651,167 @@ with `ORDER BY seq DESC LIMIT 1`.
 [P4b ... void PB2 (output already sold)] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: quantity_milli>=0
 [P5 void PB1 -> reversal rows] expect=ok: PASS  COMMITTED
 
-== final reconciliation of the single-threaded run ==
-   -- final: all 16 queries return 0
+== GROUP 1: receipt fields (amount, payment id, method, account, reference) ==
+[RC1 sale with a bank_transfer receipt into the LA bank account, with a reference] expect=ok: PASS  COMMITTED
+[RC1b payment, allocation, cash row and counter all carry the declared fields] PASS  payment=('RP1', 'C3', 'LA', 2000, 'bank_transfer', 'CA-LA2', 'TRX-77', 0) cash=[(2000, 'CA-LA2', 'customer_receipt', 'LA')] alloc=[(2000, 'active')]
+[RC2.1 receipt method cash] expect=ok: PASS  COMMITTED
+[RC2.1b payment carries method, account and reference] PASS  ('cash', 'CA-LA', None)
+[RC2.2 receipt method cheque] expect=ok: PASS  COMMITTED
+[RC2.2b payment carries method, account and reference] PASS  ('cheque', 'CA-LA', 'CHQ-1042')
+[RC2.3 receipt method mobile_wallet] expect=ok: PASS  COMMITTED
+[RC2.3b payment carries method, account and reference] PASS  ('mobile_wallet', 'CA-LA2', 'WAL-9')
+[RC3 walk-in sale paid by cheque with a reference] expect=ok: PASS  COMMITTED
+[RC3b walk-in payment bound to its sale and carrying the fields] PASS  (None, 'RW1', 2000, 'cheque', 'CA-LA', 'CHQ-7')
+[RC4 receipt method return_credit is not a receipt method] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: receipt_method IN('cash','bank_transfer','cheque','mobile_wallet')
+[RC5 unknown method] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: receipt_method IN('cash','bank_transfer','cheque','mobile_wallet')
+[RC6 amount without method] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: receipt_paisa<=total_paisa AND (receipt_paisa>0)=(receipt_payment_id IS NOT NULL)
+    AND (receipt_paisa>0)=(receipt_method IS NOT NULL) AND (receipt_paisa>0)=(receipt_cash_account_id IS NOT NULL)
+    AND (receipt_paisa>0 OR receipt_reference_no IS NULL) AND (receipt_reference_no IS NULL OR length(trim(receipt_reference_no))>0)
+[RC7 amount without cash account] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: receipt_paisa<=total_paisa AND (receipt_paisa>0)=(receipt_payment_id IS NOT NULL)
+    AND (receipt_paisa>0)=(receipt_method IS NOT NULL) AND (receipt_paisa>0)=(receipt_cash_account_id IS NOT NULL)
+    AND (receipt_paisa>0 OR receipt_reference_no IS NULL) AND (receipt_reference_no IS NULL OR length(trim(receipt_reference_no))>0)
+[RC8 amount without payment id] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: receipt_paisa<=total_paisa AND (receipt_paisa>0)=(receipt_payment_id IS NOT NULL)
+    AND (receipt_paisa>0)=(receipt_method IS NOT NULL) AND (receipt_paisa>0)=(receipt_cash_account_id IS NOT NULL)
+    AND (receipt_paisa>0 OR receipt_reference_no IS NULL) AND (receipt_reference_no IS NULL OR length(trim(receipt_reference_no))>0)
+[RC9 method but no amount] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: receipt_paisa<=total_paisa AND (receipt_paisa>0)=(receipt_payment_id IS NOT NULL)
+    AND (receipt_paisa>0)=(receipt_method IS NOT NULL) AND (receipt_paisa>0)=(receipt_cash_account_id IS NOT NULL)
+    AND (receipt_paisa>0 OR receipt_reference_no IS NULL) AND (receipt_reference_no IS NULL OR length(trim(receipt_reference_no))>0)
+[RC10 cash account but no amount] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: receipt_paisa<=total_paisa AND (receipt_paisa>0)=(receipt_payment_id IS NOT NULL)
+    AND (receipt_paisa>0)=(receipt_method IS NOT NULL) AND (receipt_paisa>0)=(receipt_cash_account_id IS NOT NULL)
+    AND (receipt_paisa>0 OR receipt_reference_no IS NULL) AND (receipt_reference_no IS NULL OR length(trim(receipt_reference_no))>0)
+[RC11 reference but no amount] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: receipt_paisa<=total_paisa AND (receipt_paisa>0)=(receipt_payment_id IS NOT NULL)
+    AND (receipt_paisa>0)=(receipt_method IS NOT NULL) AND (receipt_paisa>0)=(receipt_cash_account_id IS NOT NULL)
+    AND (receipt_paisa>0 OR receipt_reference_no IS NULL) AND (receipt_reference_no IS NULL OR length(trim(receipt_reference_no))>0)
+[RC12 blank reference with an amount] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: receipt_paisa<=total_paisa AND (receipt_paisa>0)=(receipt_payment_id IS NOT NULL)
+    AND (receipt_paisa>0)=(receipt_method IS NOT NULL) AND (receipt_paisa>0)=(receipt_cash_account_id IS NOT NULL)
+    AND (receipt_paisa>0 OR receipt_reference_no IS NULL) AND (receipt_reference_no IS NULL OR length(trim(receipt_reference_no))>0)
+[RC13 cash account of another location (composite FK)] expect=fail: PASS  ROLLED BACK -> FOREIGN KEY constraint failed
+[RC14 unknown cash account] expect=fail: PASS  ROLLED BACK -> FOREIGN KEY constraint failed
+[RC15 receipt larger than the total] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: receipt_paisa<=total_paisa AND (receipt_paisa>0)=(receipt_payment_id IS NOT NULL)
+    AND (receipt_paisa>0)=(receipt_method IS NOT NULL) AND (receipt_paisa>0)=(receipt_cash_account_id IS NOT NULL)
+    AND (receipt_paisa>0 OR receipt_reference_no IS NULL) AND (receipt_reference_no IS NULL OR length(trim(receipt_reference_no))>0)
+[RC16 receipt_payment_id equal to an existing payment: seal aborts and the whole batch (sale included) rolls back] expect=fail: PASS  ROLLED BACK -> UNIQUE constraint failed: customer_payments.id
+[RC17 receipt_payment_id reused by a second sale] expect=fail: PASS  ROLLED BACK -> UNIQUE constraint failed: sales.receipt_payment_id
+[RC18 declare a receipt, forget the seal (header only)] expect=ok: PASS  COMMITTED
+[RC19 edit receipt_paisa of the unsealed header] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[RC19 edit receipt_method of the unsealed header] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[RC19 edit receipt_cash_account_id of the unsealed header] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[RC19 edit receipt_reference_no of the unsealed header] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[RC19 edit receipt_payment_id of the unsealed header] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[RC20 seal it: the declared fields are used exactly] expect=ok: PASS  COMMITTED
+[RC20b payment equals the header as declared before the (forgotten) seal] PASS  (400, 'cheque', 'CA-LA', 'CHQ-1')
+[RC21 edit amount_paisa of the posted payment] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[RC21 edit method of the posted payment] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[RC21 edit cash_account_id of the posted payment] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[RC21 edit reference_no of the posted payment] expect=posted_document_immutable: PASS  ROLLED BACK -> posted_document_immutable
+[RC22 hand-made payment without a cash account] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: (method='return_credit')=(cash_account_id IS NULL)
+[RC23 hand-made payment with another location's account] expect=fail: PASS  ROLLED BACK -> FOREIGN KEY constraint failed
+[RC24 hand-made second cash row for a sale payment, other account] expect=fail: PASS  ROLLED BACK -> cash_row_inconsistent
+[RC25 hand-made cash row for a sale payment in the wrong account (no original row exists for RX3)] expect=fail: PASS  ROLLED BACK -> cash_row_inconsistent
+[RC26 reverse the allocation of RP1 and void the payment] expect=ok: PASS  COMMITTED
+[RC26b original and reversal cash rows are in the same account and cancel] PASS  [('customer_receipt', 2000, 'CA-LA2'), ('reversal', -2000, 'CA-LA2')]
+[RC27 void the walk-in sale RW1: the cascade reverses the cash row in the cheque's account] expect=ok: PASS  COMMITTED
+[RC27b walk-in original and reversal rows share the account] PASS  [('customer_receipt', 2000, 'CA-LA'), ('reversal', -2000, 'CA-LA')]
+[RC28 cash by account (sale payments, net of voids) equals declared receipts of posted sales, by account, plus the stand-alone payments] PASS  cash rows by account=[('CA-LA', 164500), ('CA-LA2', 1000)]; declared receipts of posted sales=[('CA-LA', 166400), ('CA-LA2', 3000)]
+[RC28b account CA-LA2: cash total equals the receipts declared for it by posted sales] PASS  cash=1000 declared=1000
 
-SINGLE-WRITER SUMMARY: 108 scenarios, 108 as expected, unexpected: []
+== GROUP 2: unsealed purchase and supplier-payment ordering ==
+[SU1 wrong order: payment and allocation BEFORE the seal -> allocation refused, whole batch rolls back (purchase too)] expect=allocation_not_allowed: PASS  ROLLED BACK -> allocation_not_allowed
+   SP-A exists after the failed batch: 0 (0 = nothing remained)
+[SU1b nothing remained after SU1] PASS
+[SU2 correct order: purchase, lines, SEAL, then payment and allocation] expect=ok: PASS  COMMITTED
+[SU2b purchase posted and paid 700, payment fully allocated, cash row -700 in CA-LA2, one receipt movement] PASS  ('posted:700', 0, [(-700, 'CA-LA2')], 1)
+[SU3 seal omitted, payment inserted but no allocation: commits; the purchase is inert, the payment is plain money out] expect=ok: PASS  COMMITTED
+[SU3b purchase unsealed, no stock, payment wholly unallocated, no allocation] PASS  ('unsealed', 0, 700, 0)
+   supplier balance (posted purchases - posted payments) for SUP1: -700 (the unsealed purchase is not counted; the 700 paid is shown as credit: nothing is tied up)
+[SU4 later: allocate that payment to the still-unsealed purchase -> refused] expect=allocation_not_allowed: PASS  ROLLED BACK -> allocation_not_allowed
+[SU5 seal it later, then allocate] expect=ok: PASS  COMMITTED
+[SU6 seal omitted and allocation attempted in the same batch -> whole batch refused] expect=allocation_not_allowed: PASS  ROLLED BACK -> allocation_not_allowed
+[SU7 purchase with no lines, then the seal -> refused, and the payment queued after it never runs] expect=purchase_has_no_lines: PASS  ROLLED BACK -> purchase_has_no_lines
+[SU8 purchase sealed, payment, allocation larger than the purchase total -> CHECK] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: paid_paisa BETWEEN 0 AND total_paisa
+[SU9 allocation larger than the payment -> CHECK] expect=fail: PASS  ROLLED BACK -> CHECK constraint failed: unallocated_paisa BETWEEN 0 AND amount_paisa
+[SU10 allocation to another supplier's purchase] expect=allocation_not_allowed: PASS  ROLLED BACK -> allocation_not_allowed
+[SU11 post SP-E properly (sealed; payment 300 allocated)] expect=ok: PASS  COMMITTED
+[SU12 forge purchases.paid_paisa] expect=counter_forged: PASS  ROLLED BACK -> counter_forged
+[SU13 forge supplier_payments.unallocated_paisa] expect=counter_forged: PASS  ROLLED BACK -> counter_forged
+[SU14 void SP-E while its allocation is active] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[SU15 void the payment SPY5 while its allocation is active] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[SU16 void the purchase first, reversal of the allocation second (wrong order)] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[SU17 reverse the allocation, void the purchase (stock reversed) and the payment (cash reversed) in the right order] expect=ok: PASS  COMMITTED
+[SU17b supplier cash original and reversal in the same account] PASS  [('supplier_payment', -300, 'CA-LA'), ('reversal', 300, 'CA-LA')]
+[SU18 abandon an unsealed purchase (nothing attached to it)] expect=ok: PASS  COMMITTED
+[SU19 supplier payment: cash account of another location (composite FK)] expect=fail: PASS  ROLLED BACK -> FOREIGN KEY constraint failed
+[SU20 supplier payment without a cash account] expect=fail: PASS  ROLLED BACK -> NOT NULL constraint failed: supplier_payments.cash_account_id
+[SU21 hand-made duplicate cash row for a supplier payment] expect=fail: PASS  ROLLED BACK -> UNIQUE constraint failed: cash_transactions.supplier_payment_id
+[SU22 hand-made supplier cash row, wrong account, for a new payment] expect=fail: PASS  ROLLED BACK -> cash_row_inconsistent
+[SU23 supplier balance identity holds for every supplier] PASS  [('SUP1', 0, 0), ('SUP2', 0, 0)]
+
+== GROUP 3: incomplete and mis-ordered Worker batches (each registry operation, steps omitted and swapped) ==
+   NOT modelled in this prototype (so NOT tested): document-number bump, audit_log row, the idempotency key being omitted (the column is NOT NULL here), permissions, location scope.
+[WB1 sale: full batch] expect=ok: PASS  COMMITTED  facts {'status': 'posted', 'pay': 1, 'alloc': 1, 'cash': 1, 'moves': 1}
+[WB2 sale: header omitted] expect=fail: PASS  ROLLED BACK -> document_not_unsealed
+[WB3 sale: lines omitted] expect=sale_has_no_lines: PASS  ROLLED BACK -> sale_has_no_lines
+[WB4 sale: SEAL omitted -> commits, inert, nothing else recorded] expect=ok: PASS  COMMITTED  facts {'status': 'unsealed', 'pay': 0, 'alloc': 0, 'cash': 0, 'moves': 0}
+[WB5 sale: seal before the lines] expect=sale_has_no_lines: PASS  ROLLED BACK -> sale_has_no_lines
+[WB6 sale: lines after the seal] expect=document_not_unsealed: PASS  ROLLED BACK -> document_not_unsealed
+[WB7 sale: seal BEFORE the header (0-row UPDATE is silent) -> commits an inert sale] expect=ok: PASS  COMMITTED  facts {'status': 'unsealed', 'pay': 0, 'alloc': 0, 'cash': 0, 'moves': 0}
+[WB8 sale: seal twice] expect=bad_state: PASS  ROLLED BACK -> bad_state
+[WB9 sale on credit, no receipt declared: valid] expect=ok: PASS  COMMITTED  facts {'status': 'posted', 'pay': None, 'alloc': 0, 'cash': None, 'moves': 1}
+[WB10a sale left unsealed] expect=ok: PASS  COMMITTED
+[WB10b ... abandoned by one void statement, nothing to reverse] expect=ok: PASS  COMMITTED  facts {'status': 'void', 'pay': 0, 'alloc': 0, 'cash': 0, 'moves': 0}
+[WB11 walk-in: full batch] expect=ok: PASS  COMMITTED  facts {'status': 'posted', 'pay': 1, 'alloc': 1, 'cash': 1, 'moves': 1}
+[WB12 walk-in: receipt not declared] expect=walk_in_not_paid_in_full: PASS  ROLLED BACK -> walk_in_not_paid_in_full
+[WB13 walk-in: receipt short by 1] expect=walk_in_not_paid_in_full: PASS  ROLLED BACK -> walk_in_not_paid_in_full
+[WB14 walk-in: SEAL omitted -> inert, no payment, no cash] expect=ok: PASS  COMMITTED  facts {'status': 'unsealed', 'pay': 0, 'alloc': 0, 'cash': 0, 'moves': 0}
+[WB15 standalone payment + allocation: full] expect=ok: PASS  COMMITTED  facts {'un': 400, 'cash': 1}
+[WB16 standalone payment, allocation omitted -> valid customer credit] expect=ok: PASS  COMMITTED  facts {'un': 500}
+[WB17 allocation BEFORE its payment] expect=fail: PASS  ROLLED BACK -> allocation_not_allowed
+[WB18 void payment: reversal of its allocation omitted] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[WB19 void payment: void BEFORE the reversal] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[WB20 void payment: right order] expect=ok: PASS  COMMITTED  facts {'st': 'void', 'cash': 2}
+[WB21 void payment twice] expect=bad_state: PASS  ROLLED BACK -> bad_state
+[WB22a sale with receipt posted (setup)] expect=ok: PASS  COMMITTED
+[WB22 void sale: allocation reversal omitted] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[WB23 void sale: void before the reversal] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[WB24 void sale: right order (money becomes customer credit; the payment itself stays posted)] expect=ok: PASS  COMMITTED  facts {'sale': 'void', 'pay_un': 200, 'moves': 2}
+[WB25a walk-in sale (setup)] expect=ok: PASS  COMMITTED
+[WB25 walk-in void: ONE statement does everything] expect=ok: PASS  COMMITTED  facts {'sale': 'void', 'pay': 'void', 'cash': 2}
+[WB26a walk-in sale (setup)] expect=ok: PASS  COMMITTED
+[WB26 walk-in: the Worker tries to void the payment first (the 'obvious' order)] expect=walk_in_payment_void_via_sale: PASS  ROLLED BACK -> walk_in_payment_void_via_sale
+[WB27 return source sale (setup)] expect=ok: PASS  COMMITTED
+[WB28 return: full batch] expect=ok: PASS  COMMITTED  facts {'st': 'posted', 'mv': 1}
+[WB29 return: lines omitted] expect=return_has_no_lines: PASS  ROLLED BACK -> return_has_no_lines
+[WB30 return: SEAL omitted -> inert (no restock, no credit, no cash)] expect=ok: PASS  COMMITTED  facts {'st': 'unsealed', 'mv': 0, 'credited': 400}
+[WB31 return: seal before the lines] expect=return_has_no_lines: PASS  ROLLED BACK -> return_has_no_lines
+[WB32 return: line after the seal] expect=document_not_unsealed: PASS  ROLLED BACK -> document_not_unsealed
+[WB33 return: more than was sold] expect=return_exceeds_sold: PASS  ROLLED BACK -> return_exceeds_sold
+[WB34a return with credit on account (setup)] expect=ok: PASS  COMMITTED
+[WB34b use that credit on another invoice (setup)] expect=ok: PASS  COMMITTED
+[WB35 void return: reversal of the credit's allocation omitted] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[WB36 void return: void first] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
+[WB37 void return: right order] expect=ok: PASS  COMMITTED  facts {'st': 'void', 'cr': 'void'}
+[WB38 purchase + payment: full batch] expect=ok: PASS  COMMITTED  facts {'st': 'posted:300', 'un': 0, 'mv': 1}
+[WB39 purchase: lines omitted] expect=purchase_has_no_lines: PASS  ROLLED BACK -> purchase_has_no_lines
+[WB40 purchase: seal omitted but payment + allocation kept -> whole batch refused] expect=allocation_not_allowed: PASS  ROLLED BACK -> allocation_not_allowed
+[WB41 purchase: payment and allocation before the seal] expect=allocation_not_allowed: PASS  ROLLED BACK -> allocation_not_allowed
+[WB42 purchase: allocation omitted -> payment stays unallocated supplier credit (valid)] expect=ok: PASS  COMMITTED  facts {'st': 'posted:0', 'un': 300, 'mv': 1}
+[WB43 purchase: payment omitted but allocation kept] expect=fail: PASS  ROLLED BACK -> allocation_not_allowed
+[WB44 purchase: seal omitted, no payment -> inert, no stock] expect=ok: PASS  COMMITTED  facts {'st': 'unsealed:0', 'un': -1, 'mv': 0}
+[WB45 production: full batch] expect=ok: PASS  COMMITTED  facts {'st': 'posted', 'mv': 3}
+[WB46 production: usage omitted] expect=production_no_materials: PASS  ROLLED BACK -> production_no_materials
+[WB47 production: seal omitted -> inert] expect=ok: PASS  COMMITTED  facts {'st': 'unsealed', 'mv': 0}
+[WB48 production: usage after the seal] expect=document_not_unsealed: PASS  ROLLED BACK -> document_not_unsealed
+[WB49 adjustment: full batch] expect=ok: PASS  COMMITTED  facts {'st': 'posted', 'mv': 1}
+[WB50 adjustment: lines omitted] expect=adjustment_has_no_lines: PASS  ROLLED BACK -> adjustment_has_no_lines
+[WB51 adjustment: seal omitted -> inert] expect=ok: PASS  COMMITTED  facts {'st': 'unsealed', 'mv': 0}
+[WB52 expense: posted] expect=ok: PASS  COMMITTED  facts {'cash': 1}
+[WB53 expense: void, then void again in the same batch] expect=bad_state: PASS  ROLLED BACK -> bad_state
+[WB54 expense: void once] expect=ok: PASS  COMMITTED  facts {'cash': 2}
+
+== final reconciliation of the single-threaded run ==
+   -- final: all 22 queries return 0
+
+SINGLE-WRITER SUMMARY: 240 scenarios, 240 as expected, unexpected: []
 ```
 
 ### Concurrency run (captured output)
@@ -752,32 +913,78 @@ explicit seq (INTEGER PRIMARY KEY AUTOINCREMENT) before: [('M1', 1), ('M4', 4), 
 
 ### Prototype #3 results by rule
 
-| Rule (class)                                              | Scenarios            | Result      |
-| --------------------------------------------------------- | -------------------- | ----------- |
-| Sale seal: lines, totals, forgotten seal, forged `posted` | SL1-SL5c, SL19-SL20b | as expected |
-| Walk-in paid in full, wrong payment amount                | SL6-SL7b             | as expected |
-| Credit `block`, `warn`, reason, per-location override     | SL8-SL12b            | as expected |
-| Discounts, `line_total >= 0`, oversell rollback           | SL13-SL15            | as expected |
-| Abandon, idempotent retry, opening-balance sale           | SL16-SL18b           | as expected |
-| Balance equals ledger, forged and duplicate movements     | B1-B6                | as expected |
-| Returns, refunds, return credit, voids                    | R1-R17c              | as expected |
-| Customer payment and walk-in voids                        | V1-V11               | as expected |
-| Expenses                                                  | X1-X8                | as expected |
-| Purchases, adjustments and opening stock, production      | U1-U4, A1-A6, P1-P5  | as expected |
-| Concurrency (two-writer counters, last unit, key, 4x250)  | X1-X5 and control    | as expected |
+| Rule (class)                                                             | Scenarios             | Result      |
+| ------------------------------------------------------------------------ | --------------------- | ----------- |
+| Sale seal: lines, totals, forgotten seal, forged `posted`                | SL1-SL5c, SL19-SL20b  | as expected |
+| Walk-in paid in full, wrong payment amount                               | SL6-SL7b              | as expected |
+| Credit `block`, `warn`, reason, per-location override                    | SL8-SL12b             | as expected |
+| Discounts, `line_total >= 0`, oversell rollback                          | SL13-SL15             | as expected |
+| Abandon, idempotent retry, opening-balance sale                          | SL16-SL18b            | as expected |
+| Balance equals ledger, forged and duplicate movements                    | B1-B6                 | as expected |
+| Returns, refunds, return credit, voids                                   | R1-R17c               | as expected |
+| Customer payment and walk-in voids                                       | V1-V11                | as expected |
+| Expenses                                                                 | X1-X8                 | as expected |
+| Purchases, adjustments and opening stock, production                     | U1-U4, A1-A6, P1-P5   | as expected |
+| Concurrency (two-writer counters, last unit, key, 4x250)                 | X1-X5 and control     | as expected |
+| Group 1: receipt fields (amount, payment id, method, account, reference) | RC1-RC28b (46 checks) | as expected |
+| Group 2: unsealed purchase and supplier-payment ordering                 | SU1-SU23 (27 checks)  | as expected |
+| Group 3: incomplete and mis-ordered Worker batches                       | WB1-WB54 (59 checks)  | as expected |
 
-**Total:** 108 single-writer scenarios and 6 concurrency experiments, no unexpected result; the 16 reconciliation
-queries return 0 after both runs.
+**Total:** 240 single-writer scenarios and 6 concurrency experiments, no unexpected result; the 22 reconciliation
+queries (16 earlier + 6 added: sale payments equal their header, declared receipts have a payment, supplier counters, supplier allocations only on posted purchases, one cash row per supplier payment) return 0 after the single-writer run. The concurrency script was re-run against the extended schema (6/6); prototypes #1 and #2 still pass (rc 0; 50/50).
 
 ### What prototype #3 does not prove
 
 - Nothing ran on D1 (trigger order and recursion, error delivery, migrations containing triggers, limits,
   latency): see [d1-validation-checklist.md](d1-validation-checklist.md).
-- The schema is reduced, not the real 45-table schema, and transfers and supplier payments were not re-run.
+- The schema is reduced, not the real 45-table schema, and transfers were not re-run.
 - SQLite's lock is not D1's write serialisation.
 - The cost of the recomputed `SUM`s at real volume was not measured (checklist D-8).
-- The Worker was not written, so "the Worker calls the seal" is untested; the batch-shape tests in
-  [workflows.md section 8](workflows.md#8-posting-operations-registry-what-each-worker-operation-must-include) are specified, not built.
+- The Worker was not written, so "the Worker calls the seal" is untested. Group 3 simulates a Worker by
+  statement lists (omit a step, swap two steps, repeat a step) executed as one atomic batch; it proves what the
+  **database** does with an incomplete or mis-ordered batch, not that the future Worker builds the right batch.
+  The shape tests in [workflows.md section 8](workflows.md#8-posting-operations-registry-what-each-worker-operation-must-include) must still be written against the real Worker.
+- **Group 3 does not test** (not modelled in the prototype, class W): omission of the `audit_log` row, of the
+  document-number allocation, or of the idempotency key (the key column is `NOT NULL` here, so a missing key is
+  refused, but the Worker's retry behaviour is untested); permissions; location scope; backdating; price
+  correctness. A batch that omits any of these still commits in the database.
+- The receipt, method, account and reference rules are enforced by **one combined** table `CHECK` plus a
+  composite foreign key. SQLite names the whole `CHECK` expression when it fails, so scenarios RC6-RC12 prove the
+  header is refused but not which clause refused it; the clauses were not isolated one by one.
+- Several scenarios only assert "refused" (`expect=fail`) and the captured error text shows the actual cause; the
+  expected error labels for the others are asserted by name.
 - The SQLite warning that an implicit `rowid` may change on `VACUUM` was **not reproduced** (above); `seq` is a precaution.
 - A typing finding: `json_extract` returns an INTEGER for a JSON number, so comparing it with `'0'` failed until
   the seal trigger used `CAST(... AS TEXT)`. Settings read by triggers must be tested on D1 (checklist D-11).
+
+### Findings from the three test groups (actual results)
+
+All 132 new scenarios gave the expected result and no reconciliation query was non-zero afterwards. No new defect
+was found in the design. What the groups established, and what they show as **inherent** to a Worker-built batch:
+
+1. **Forgotten seal is safe but silent (WB4, WB10, WB14, WB30, WB44, WB47, WB51).** A batch that omits the seal
+   commits; the document stays `unsealed`, no payment, allocation, cash row or stock movement exists, and a single
+   void statement abandons it (WB10b). The database cannot tell the owner that a seal was forgotten: the Worker
+   must always send it, and a periodic "unsealed documents older than N minutes" report is a sensible control
+   (not built).
+2. **Seal before header is a silent no-op (WB7).** The `UPDATE ... SET status='posted'` matches 0 rows, is not an
+   error, and the batch commits an inert sale. The Worker must check the number of rows changed or order the
+   statements correctly.
+3. **Out-of-order or repeated steps abort the whole batch (WB5, WB6, WB8, WB17-WB19, WB22-WB23, WB31-WB32,
+   WB35-WB36, WB41, WB43, WB48).** The abort rolls back every earlier statement in the batch (state compared
+   before and after, identical).
+4. **Purchase and supplier payment (SU1-SU23, WB38-WB44).** A supplier allocation before the seal is refused
+   and rolls back the purchase too (SU1, WB41); sealed purchase then payment then allocation commits (SU2); a
+   payment without allocation is valid supplier credit (SU3, WB42); an allocation without its payment fails
+   (WB43). Voiding in the wrong order is refused (SU14-SU16); the right order reverses cash in the same account
+   (SU17b). An unsealed purchase has no stock and cannot be allocated to (SU3b, SU4).
+5. **Receipt fields (RC1-RC28b).** Method, account and reference travel from the sale header to the payment,
+   the allocation and the cash row unchanged (RC1b, RC2, RC3b); the header is frozen while unsealed (RC19) and
+   the payment is frozen afterwards (RC21); void and cascade reversals stay in the original cash account (RC26b,
+   RC27b); a hand-made cash row in a different account is refused (RC24, RC25). Cash by account equals the
+   receipts declared by posted sales whose payment is still posted (RC28b). A sale whose payment was later
+   voided still shows its declared receipt in the header, so the header is the declaration at posting, not the
+   current paid amount (`paid_paisa` is).
+6. **Test-harness errors found and fixed while building the groups** (not design defects): a wrong column name,
+   statement lists passed as lists, a clash of generated ids, and an RC28 expectation that ignored voided
+   payments. These were corrected in the scratch scripts before the run reported above.

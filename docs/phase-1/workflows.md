@@ -532,4 +532,4 @@ database does not know an audit row is owed).
 For each row 1 to 18 the implementation must include tests that (a) run the correct batch shape and check the
 resulting rows, (b) run the batch with each required statement omitted in turn and check the result in the "If
 omitted" column, and (c) run `reconcile` queries afterwards (zero unsealed documents, zero allocations to
-unsealed sales, all counters and ledgers equal). These tests are specified here and **not yet written**.
+unsealed sales, all counters and ledgers equal). The database half of these tests has now been **simulated** in prototype #3 by statement lists for registry rows 1-9, 12, 14 (adjustment only) and 16 (scenario ids WB1-WB54, plus SU1-SU23 for rows 9-11, in [atomicity-demonstration.md](atomicity-demonstration.md)); rows 13 (void production as a batch shape), 15 (transfers), 17, 18 and opening stock are **not** simulated there, and rows 10 and 11 are covered only by the SU scenarios. The tests against the real Worker (which does not exist yet) are specified here and **not yet written**.

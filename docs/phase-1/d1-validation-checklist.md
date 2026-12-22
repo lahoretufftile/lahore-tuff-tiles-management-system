@@ -133,7 +133,7 @@ limit with the largest planned document.
 
 ### D-14 Replay the whole prototype
 
-Port the scenario lists of prototype #2 (50) and prototype #3 (108 single-writer, 6 concurrency) to a script that
+Port the scenario lists of prototype #2 (50) and prototype #3 (240 single-writer, 6 concurrency) to a script that
 runs against the target database and compare every outcome with the SQLite result. Pass: identical outcomes. Any
 difference is a finding, and both sides must be explained before the design is called compatible.
 
