@@ -12,7 +12,7 @@
 - **1 line is informational and is not counted** (RC28: a listing).
 - Test ids are reused for variants (RC19: five variants, RC21: four); the scenario name is the unique key.
 - Group 3 simulates the Worker with statement lists; the Worker does not exist.
-- **Prototype #4** (transfer-line unit snapshot lifecycle, last section of this file): 22 asserting results, 22 as expected, a separate script; it is **not** included in the 240.
+- **Prototype #4** (transfer-line unit snapshot lifecycle, late insertion, receiving and cancellation; last section of this file): 66 asserting results, 66 as expected, a separate script; it is **not** included in the 240.
 - **Concurrency** (`demo3_conc.py`): 6 experiments, 6 as expected (SQLite file lock; not a D1 run). Prototype #2: 50 of 50. Prototype #1: 24 labelled scenarios, exits 0. #1 and #2 model the earlier guard design and are history; #3 wins where they differ.
 
 ## Counts by group
@@ -366,25 +366,33 @@ Each query counts violating rows; **0 means consistent**. Results are from the e
 
 Query 10 was narrowed in the final pass: it covers **unsealed sales only** (sale-line stock movements and non-zero `paid_paisa`/`credited_paisa`). It does not cover unsealed returns, purchases, adjustments or production batches. Query 15 (payments equal their sale header) and query 16 (declared receipt has a payment) cover the receipt link; unsealed sales holding payments or allocations are query 14.
 
-## Prototype #4: transfer-line unit snapshot lifecycle (seventh commit)
+## Prototype #4: transfer-line unit snapshot lifecycle (seventh and eighth commits)
 
-A separate scratch script (`transfer_snapshot.py`, outside the repository, not committed), **SQLite 3.53.1, reduced schema** (`units`, `stock_transfers`, `stock_transfer_items`, a minimal movement table, the `sti_step` and `st_state` triggers, the dispatch movement trigger), `PRAGMA foreign_keys=ON`, each scenario run as `BEGIN IMMEDIATE ... COMMIT`/`ROLLBACK`. **It is not part of the 240 results above and not a D1 run.** It tests the lifecycle in tables.md §9.4.
+A separate scratch script (`transfer_snapshot.py`, outside the repository, not committed), **SQLite 3.53.1, reduced schema** (`units`, `stock_transfers`, `stock_transfer_items`, a minimal movement table, the `sti_step`, `st_state`, `sti_no_late_insert` triggers and minimal dispatch, receive and cancel movement triggers), `PRAGMA foreign_keys=ON`, each scenario run as `BEGIN IMMEDIATE ... COMMIT`/`ROLLBACK`. **It is not part of the 240 results above and not a D1 run.** It tests the lifecycle in tables.md §9.4.
 
-Result: **22 asserting results (18 batch scenarios + 4 value assertions), 22 as expected, 0 unexpected.** Command: `python3 -I transfer_snapshot.py`; exit 0.
+Result: **66 asserting results (54 batch scenarios + 12 value assertions), 66 as expected, 0 unexpected.** Command: `python3 -I transfer_snapshot.py`; exit 0. The first 22 (TS1-TS18) are the seventh-commit results, unchanged; LI, RV and CN are new in the eighth commit.
 
-| Condition requested for verification                          | Scenarios             | Result                                                                                  |
-| ------------------------------------------------------------- | --------------------- | --------------------------------------------------------------------------------------- |
-| Requested transfer created without snapshot fields            | TS1, TS1b             | passed                                                                                  |
-| Dispatch without the snapshot refused (whole batch)           | TS2, TS2b, TS16       | passed (`transfer_snapshot_missing`; status stays `requested`, no movement)             |
-| Valid dispatch succeeds                                       | TS8, TS9, TS10, TS10b | passed (one `transfer_dispatch` movement)                                               |
-| Invalid snapshot refused (partial, unknown unit, factor <= 0) | TS3-TS7               | passed (named CHECK, foreign key, factor CHECKs)                                        |
-| Snapshot change after dispatch refused                        | TS11-TS14, TS18       | passed (`transfer_item_immutable`, including clearing to NULL and a cancelled transfer) |
-| Unit used by a dispatched line cannot be deleted              | TS15, TS15b           | passed (foreign key `RESTRICT`)                                                         |
-| A requested transfer without a snapshot can be cancelled      | TS17                  | passed                                                                                  |
+| Condition                                                          | Scenarios                  | Result (SQLite, reduced schema)                                                                                                    |
+| ------------------------------------------------------------------ | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Requested transfer created without snapshot                        | TS1, TS1b                  | passed                                                                                                                             |
+| Dispatch without snapshot refused (whole batch)                    | TS2, TS2b, TS16            | passed (`transfer_snapshot_missing`; stays `requested`, no movement)                                                               |
+| Valid dispatch succeeds                                            | TS8-TS10b                  | passed                                                                                                                             |
+| Invalid snapshot refused while requested                           | TS3-TS7, LI3, LI4          | passed (named CHECK, foreign key, factor CHECKs, also on insert)                                                                   |
+| Snapshot change after dispatch refused                             | TS11-TS14, TS18            | passed (`transfer_item_immutable`)                                                                                                 |
+| Unit used by a dispatched line cannot be deleted                   | TS15, TS15b                | passed (foreign key `RESTRICT`)                                                                                                    |
+| Line insertion allowed while requested                             | LI1, LI2                   | passed (with and without snapshot)                                                                                                 |
+| Line insertion refused after dispatch, received, cancelled         | LI6, LI7, LI8, LI10, LI12  | passed (`transfer_not_requested`); LI10b: the cancelled transfer keeps its two original lines                                      |
+| Insertion with a missing parent                                    | LI13                       | passed (foreign key)                                                                                                               |
+| Receiving preserves the snapshot                                   | RV1b, RV10, RV10b          | passed                                                                                                                             |
+| Receiving cannot change, clear, make partial or invalidate it      | RV2-RV8b                   | passed. All are refused by the immutability trigger, so after dispatch the CHECK and foreign key are never reached for these cases |
+| Incomplete receive refused; snapshot frozen after receive          | RV9, RV11, RV12, RV13      | passed (`transfer_incomplete`, `transfer_item_immutable`, `bad_state`)                                                             |
+| Cancel a requested transfer (with and without snapshot)            | CN1, CN2, CN2b             | passed; snapshot unchanged                                                                                                         |
+| Cancel cannot modify or clear a snapshot (requested or in transit) | CN3, CN5, CN6, CN7, CN7b   | passed; the whole batch aborts, the transfer keeps its status and snapshot                                                         |
+| Valid cancel in transit preserves the snapshot                     | CN8, CN8b, CN8c, CN9, CN10 | passed (one reversal row per dispatch row; snapshot frozen; second cancel `bad_state`)                                             |
 
-**Specified but untested:** `factor_num`/`factor_den` equal to the item's `item_unit_conversions` entry (not a database rule in this design); inserting a new line into an already dispatched transfer; receive and cancel-in-transit with the snapshot columns (covered only by the earlier prototype #2, which has no snapshot columns); behaviour on D1.
+**Specified but untested:** `factor_num`/`factor_den` equal to the item's `item_unit_conversions` entry (not a database rule in this design); deleting a transfer line (intended barrier: `ON DELETE RESTRICT` on `stock_movements.stock_transfer_item_id`; not modelled in this script); the full seal, quantity and movement exactness rules for transfers are covered only by prototype #2 (no snapshot columns); behaviour on D1.
 
-**Honest note on the first run.** The first execution of this script reported 9 unexpected results. The cause was a mistake in the script itself: TS9 did not set `dispatched_qty_milli`, so the "valid dispatch" (TS10) was correctly refused with `transfer_incomplete`, and the later scenarios ran against a transfer that was never dispatched. The script was corrected (TS9 now also sets the dispatched quantity) and re-run; no trigger or constraint was changed to obtain the result. The final output is below.
+**Honest notes on first runs.** (1) Seventh commit: the first run reported 9 unexpected results because a scenario (TS9) did not set `dispatched_qty_milli`; the script was corrected, no trigger or constraint was changed. (2) Eighth commit: the first run reported 1 unexpected result (CN7b) because the value-assertion SQL concatenated a status string into a `WHERE` comparison; the assertion was rewritten, no trigger or constraint was changed. Two scenario names (LI8, LI9) were also reworded because they described the steps wrongly.
 
 ```text
 == request: snapshot fields may be NULL ==
@@ -411,10 +419,57 @@ Result: **22 asserting results (18 batch scenarios + 4 value assertions), 22 as 
 [TS14 clear the snapshot after dispatch (set all NULL)] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
 [TS15 delete the unit a dispatched line uses] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
 [TS15b snapshot unchanged after the refused attempts] value assertion: expected 'BOX144/100', got 'BOX144/100': PASS
-== multi-line and cancel ==
+== multi-line and cancel (carried over from the seventh commit) ==
 [TS16 second transfer: two lines, only one has a snapshot -> dispatch refused as a whole] expect=transfer_snapshot_missing: PASS  ROLLED BACK: transfer_snapshot_missing
 [TS17 cancel a requested transfer that has no snapshot] expect=ok: PASS  COMMITTED
 [TS18 snapshot edit on a cancelled transfer] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
+== late insertion (new in the eighth commit) ==
+[LI1 insert a line while the transfer is requested] expect=ok: PASS  COMMITTED
+[LI2 insert a second line, with a full snapshot, while requested] expect=ok: PASS  COMMITTED
+[LI3 insert a partial snapshot while requested] expect=ck_sti_snapshot_all_or_none: PASS  ROLLED BACK: CHECK constraint failed: ck_sti_snapshot_all_or_none
+[LI4 insert a line with an unknown unit while requested] expect=FOREIGN KEY: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+[LI5 set up: complete line 'L1a' and dispatch] expect=ok: PASS  COMMITTED
+[LI6 insert a line with a full snapshot after dispatch] expect=transfer_not_requested: PASS  ROLLED BACK: transfer_not_requested
+[LI7 insert a line with no snapshot after dispatch] expect=transfer_not_requested: PASS  ROLLED BACK: transfer_not_requested
+[LI8 cancel the dispatched transfer, then insert a line in the same batch] expect=transfer_not_requested: PASS  ROLLED BACK: transfer_not_requested
+[LI9 set-up: cancel the dispatched transfer L1 in transit] expect=ok: PASS  COMMITTED
+[LI10 insert into a cancelled transfer] expect=transfer_not_requested: PASS  ROLLED BACK: transfer_not_requested
+[LI10b the cancelled transfer still has exactly its two original lines] value assertion: expected 2, got 2: PASS
+[LI11 insert into a received transfer] expect=ok: PASS  COMMITTED
+[LI12 insert a line into the received transfer] expect=transfer_not_requested: PASS  ROLLED BACK: transfer_not_requested
+[LI13 insert a line whose parent does not exist] expect=fail: PASS  ROLLED BACK: FOREIGN KEY constraint failed
+== receiving a dispatched transfer ==
+[RV1 set up and dispatch R1 (2 lines, full snapshots)] expect=ok: PASS  COMMITTED
+[RV1b snapshot recorded at dispatch] value assertion: expected 'R1a:BOX144/100,R1b:SQM1/1', got 'R1a:BOX144/100,R1b:SQM1/1': PASS
+[RV2 receive while also changing a unit] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
+[RV3 receive while also changing factor_num] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
+[RV4 receive while also changing factor_den] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
+[RV5 receive while clearing the snapshot] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
+[RV6 receive while introducing a partial snapshot (unit only)] expect=fail: PASS  ROLLED BACK: transfer_item_immutable
+[RV7 receive while introducing an unknown unit] expect=fail: PASS  ROLLED BACK: transfer_item_immutable
+[RV8 receive while introducing factor 0] expect=fail: PASS  ROLLED BACK: transfer_item_immutable
+[RV8b nothing changed by the refused attempts] value assertion: expected 'R1a:BOX144/100,R1b:SQM1/1', got 'R1a:BOX144/100,R1b:SQM1/1': PASS
+[RV9 receive status without all lines received] expect=transfer_incomplete: PASS  ROLLED BACK: transfer_incomplete
+[RV10 valid receive (good, damaged and short)] expect=ok: PASS  COMMITTED
+[RV10b snapshot preserved after receiving] value assertion: expected 'R1a:BOX144/100,R1b:SQM1/1', got 'R1a:BOX144/100,R1b:SQM1/1': PASS
+[RV11 change the snapshot after receiving] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
+[RV12 clear the snapshot after receiving] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
+[RV13 cancel a received transfer] expect=bad_state: PASS  ROLLED BACK: bad_state
+== cancellation ==
+[CN1 cancel a requested transfer with no snapshot] expect=ok: PASS  COMMITTED
+[CN2 cancel a requested transfer that has a snapshot] expect=ok: PASS  COMMITTED
+[CN2b the snapshot of the cancelled requested line is unchanged] value assertion: expected 'C2a:BOX144/100', got 'C2a:BOX144/100': PASS
+[CN3 cancel a requested transfer while clearing its snapshot (same batch)] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
+[CN4 set up and dispatch C4] expect=ok: PASS  COMMITTED
+[CN5 cancel in transit and clear the snapshot (same batch)] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
+[CN6 cancel in transit and change the unit (same batch)] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
+[CN7 clear the snapshot first, then cancel (same batch)] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
+[CN7b the refused batches left C4 dispatched with its snapshot] value assertion: expected 'C4a:BOX144/100dispatched', got 'C4a:BOX144/100dispatched': PASS
+[CN8 valid cancel in transit] expect=ok: PASS  COMMITTED
+[CN8b snapshot preserved after cancel in transit] value assertion: expected 'C4a:BOX144/100', got 'C4a:BOX144/100': PASS
+[CN8c cancel in transit wrote one reversal row for the one dispatch row] value assertion: expected 'transfer_dispatch-800,reversal800', got 'transfer_dispatch-800,reversal800': PASS
+[CN9 change the snapshot after cancellation] expect=transfer_item_immutable: PASS  ROLLED BACK: transfer_item_immutable
+[CN10 cancel an already cancelled transfer] expect=bad_state: PASS  ROLLED BACK: bad_state
 
-TOTAL 22 asserting results: 22 as expected, 0 unexpected
+TOTAL 66 asserting results: 66 as expected, 0 unexpected
 ```

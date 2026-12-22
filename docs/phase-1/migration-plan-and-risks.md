@@ -105,4 +105,4 @@ Run [d1-validation-checklist.md](d1-validation-checklist.md) (tier T0 first). No
 compatible with Cloudflare D1 until its result log is complete. Recommend naming every `CHECK` constraint (D-2)
 so the Worker can map constraint failures to messages.
 
-Settled in the documentation (not yet in any migration): `stock_transfer_items.entered_unit_id`, `factor_num` and `factor_den` are nullable until dispatch, all-or-none, required at dispatch, frozen after dispatch (tables.md §9.4; SQLite scratch test only, D1 unverified). Also still open and not tested: a direct `DELETE` of a posted payment (`sales.receipt_payment_id` is not a foreign key, see tables.md §8.1).
+Settled in the documentation (not yet in any migration): `stock_transfer_items.entered_unit_id`, `factor_num` and `factor_den` are nullable until dispatch, all-or-none, required at dispatch, frozen after dispatch, and lines can be inserted only while the transfer is `requested` (tables.md §9.4; SQLite scratch test only, D1 unverified). Also still open and not tested: a direct `DELETE` of a posted payment (`sales.receipt_payment_id` is not a foreign key, see tables.md §8.1).
