@@ -53,20 +53,26 @@ problem for these documents (workflows.md section 1).
 
 What happens if the Worker gets it wrong:
 
-| Worker mistake                                 | Result                                                                                                                                        |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Omits the seal statement                       | The batch commits, but the document stays `unsealed` and **inert**. Nothing is posted. One exception, below.                                  |
-| Sends lines that break a rule, then seals      | The seal aborts; the **whole batch** rolls back, including the header.                                                                        |
-| Inserts a line or a payment row after the seal | Lines: refused (`document_not_unsealed`). Walk-in payments after the seal: refused by the unique index (the seal already required a payment). |
-| Seals twice, or voids twice                    | `bad_state`.                                                                                                                                  |
-| Inserts a ledger row by hand                   | Refused: the source row must be `posted`, the row must equal it, and `(source, type)` is unique.                                              |
+| Worker mistake                                               | Result                                                                                                                     |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| Omits the seal statement                                     | The batch commits, but the document stays `unsealed` and **inert**: no stock, cash, payment, allocation or balance effect. |
+| Sends lines that break a rule, then seals                    | The seal aborts; the **whole batch** rolls back, including the header.                                                     |
+| Inserts a line after the seal                                | Refused (`document_not_unsealed`).                                                                                         |
+| Inserts a payment or allocation by hand for an unsealed sale | Refused (`allocation_not_allowed`, `walk_in_payment_mismatch`).                                                            |
+| Seals twice, or voids twice                                  | `bad_state`.                                                                                                               |
+| Inserts a ledger row by hand                                 | Refused: the source row must be `posted`, the row must equal it, and `(source, type)` is unique.                           |
 
-**Residual risk (class C).** If the Worker omits the seal **and** the same batch allocated a payment to the
-unsealed sale, the payment's credit is tied up on an inert invoice until someone seals or abandons it
-(abandoning requires reversing the allocation first). A reconciliation query lists every `unsealed` document
-and every allocation pointing at one; it must return zero rows after each request in tests and daily in
-operation (owner question Q-46 asks who clears them). The seal is therefore **fail-closed** (a forgotten seal
-posts nothing) but not "impossible to forget".
+**An unsealed sale can never hold money (class A).** The payment taken with a sale is **not** a Worker-inserted
+row. The Worker declares it in the sale header (`receipt_paisa`, `receipt_payment_id`, with method and cash
+account, §8.1) and the **seal trigger itself creates** the payment, its allocation and (through the existing
+payment trigger) its cash row. Allocations and walk-in payments can be inserted only against a `posted` sale
+(`allocation_not_allowed`, `walk_in_payment_mismatch`). So a forgotten seal leaves a document with no payment, no
+allocation, no cash row and no stock movement: nothing to reverse or tie up (prototype #3 US1-US7). The same
+holds for a sale return (its refund and return-credit payment are created by its seal) and for a purchase (a
+supplier allocation requires a `posted` purchase, so a payment made with a purchase is inserted **after** its
+seal; specified, not re-run in #3). The seal is therefore **fail-closed** with no residual financial state, but
+not "impossible to forget": an unsealed document is simply never posted. A class C report lists unsealed
+documents; owner question Q-46 asks who abandons them.
 
 | Document             | Seal checks (abort label)                                                                                                                                                                       | Rows created by the seal (`AFTER` trigger)                                | Tested                              |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------- |
@@ -767,44 +773,43 @@ snapshot the Worker computes).
 
 ### 8.1 `sales`
 
-| Column                   | Type | Rules                                                                                                                                                                                   |
-| ------------------------ | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                     | ULID | PK                                                                                                                                                                                      |
-| `location_id`            | TEXT | FK `locations`, NN — the **selling** location. Trigger: `can_sell = 1`. **Never changes**, even if paid elsewhere.                                                                      |
-| `doc_no`                 | TEXT | NN, `UNIQUE`                                                                                                                                                                            |
-| `sale_type`              | TEXT | NN, default `'sale'`, `CHECK IN ('sale','opening_balance')`                                                                                                                             |
-| `customer_id`            | TEXT | FK `customers`. `NULL` = walk-in.                                                                                                                                                       |
-| `walk_in_name`           | TEXT | optional label; `CHECK (customer_id IS NULL OR walk_in_name IS NULL)`                                                                                                                   |
-| `sale_date`              | DATE | NN                                                                                                                                                                                      |
-| `subtotal_paisa`         | INT  | NN, `>= 0`                                                                                                                                                                              |
-| `discount_paisa`         | INT  | NN, default 0, `>= 0`. **Always equals the sum of the line discounts** (v1 has line-level discounts only; no header discount).                                                          |
-| `total_paisa`            | INT  | NN, `CHECK (total_paisa >= 0 AND total_paisa = subtotal_paisa - discount_paisa)` (so a discount can never exceed the subtotal)                                                          |
-| `paid_paisa`             | INT  | NN, default 0. Trigger-maintained from active allocations.                                                                                                                              |
-| `credited_paisa`         | INT  | NN, default 0. Trigger-maintained: recomputed as a sum when a sale return is sealed or voided.                                                                                          |
-| `credit_override_reason` | TEXT | Set only for a credit sale accepted while `credit_limit_mode = 'warn'` would have been exceeded. `CHECK (credit_override_reason IS NULL OR length(trim(credit_override_reason)) >= 5)`. |
-| `notes`                  | TEXT |                                                                                                                                                                                         |
-| +IDEM, +P, +S            |      | Status is `unsealed \| posted \| void` (see "Sealed posting" in §1).                                                                                                                    |
+| Column                                                              | Type      | Rules                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                                                                | ULID      | PK                                                                                                                                                                                                                                                                                                  |
+| `location_id`                                                       | TEXT      | FK `locations`, NN — the **selling** location. Trigger: `can_sell = 1`. **Never changes**, even if paid elsewhere.                                                                                                                                                                                  |
+| `doc_no`                                                            | TEXT      | NN, `UNIQUE`                                                                                                                                                                                                                                                                                        |
+| `sale_type`                                                         | TEXT      | NN, default `'sale'`, `CHECK IN ('sale','opening_balance')`                                                                                                                                                                                                                                         |
+| `customer_id`                                                       | TEXT      | FK `customers`. `NULL` = walk-in.                                                                                                                                                                                                                                                                   |
+| `walk_in_name`                                                      | TEXT      | optional label; `CHECK (customer_id IS NULL OR walk_in_name IS NULL)`                                                                                                                                                                                                                               |
+| `sale_date`                                                         | DATE      | NN                                                                                                                                                                                                                                                                                                  |
+| `subtotal_paisa`                                                    | INT       | NN, `>= 0`                                                                                                                                                                                                                                                                                          |
+| `discount_paisa`                                                    | INT       | NN, default 0, `>= 0`. **Always equals the sum of the line discounts** (v1 has line-level discounts only; no header discount).                                                                                                                                                                      |
+| `total_paisa`                                                       | INT       | NN, `CHECK (total_paisa >= 0 AND total_paisa = subtotal_paisa - discount_paisa)` (so a discount can never exceed the subtotal)                                                                                                                                                                      |
+| `paid_paisa`                                                        | INT       | NN, default 0. Trigger-maintained from active allocations.                                                                                                                                                                                                                                          |
+| `credited_paisa`                                                    | INT       | NN, default 0. Trigger-maintained: recomputed as a sum when a sale return is sealed or voided.                                                                                                                                                                                                      |
+| `credit_override_reason`                                            | TEXT      | Set only for a credit sale accepted while `credit_limit_mode = 'warn'` would have been exceeded. `CHECK (credit_override_reason IS NULL OR length(trim(credit_override_reason)) >= 5)`.                                                                                                             |
+| `receipt_paisa`, `receipt_payment_id`                               | INT, TEXT | Payment taken **with** the sale. `receipt_paisa` NN default 0, `CHECK (receipt_paisa >= 0 AND receipt_paisa <= total_paisa)`; `receipt_payment_id` is the id (ULID, `UNIQUE`) the seal gives the payment; `CHECK ((receipt_paisa > 0) = (receipt_payment_id IS NOT NULL))`. Immutable after insert. |
+| `receipt_method`, `receipt_cash_account_id`, `receipt_reference_no` | TEXT      | Required when `receipt_paisa > 0`, otherwise NULL; copied into the payment by the seal (composite FK `(receipt_cash_account_id, location_id)`). **Specified; the prototype's reduced schema did not model them.**                                                                                   |
+| `notes`                                                             | TEXT      |                                                                                                                                                                                                                                                                                                     |
+| +IDEM, +P, +S                                                       |           | Status is `unsealed \| posted \| void` (see "Sealed posting" in §1).                                                                                                                                                                                                                                |
 
 Constraints: `CHECK (paid_paisa >= 0 AND credited_paisa >= 0 AND paid_paisa + credited_paisa <= total_paisa)`;
-`CHECK (sale_type = 'sale' OR (customer_id IS NOT NULL AND discount_paisa = 0))` (an opening-balance sale needs a customer and has no discount).
+`CHECK (sale_type = 'sale' OR (customer_id IS NOT NULL AND discount_paisa = 0 AND receipt_paisa = 0))` (an opening-balance sale needs a customer, has no discount and takes no receipt).
 Derived: `outstanding_paisa = total_paisa - paid_paisa - credited_paisa` (for `posted` rows).
 `paid_paisa` and `credited_paisa` are protected by the counter-integrity triggers in §1 (class A).
 **Seal rules (class A, prototype #3 SL1-SL20).** The `BEFORE UPDATE OF status` seal trigger aborts unless:
 the sale has at least one line (`sale_has_no_lines`; an `opening_balance` sale must have **none**,
 `opening_balance_has_lines`); `subtotal`, `discount` and `total` equal the sums of the lines
 (`total_mismatch`); `discount_paisa = 0` unless `discounts_enabled` (`discounts_disabled`); a walk-in sale
-(`customer_id IS NULL`) has `paid_paisa = total_paisa` **at the seal**, which means its payment (and the
-allocation the payment trigger creates) was inserted earlier in the same batch (`walk_in_not_paid_in_full`); a credit sale (outstanding after
-payments at the seal > 0) has a customer with `credit_allowed` (`credit_not_allowed`); and the credit limit rule
+(`customer_id IS NULL`) declares `receipt_paisa = total_paisa` (`walk_in_not_paid_in_full`); a credit sale (unpaid remainder `total - receipt_paisa - credited` > 0) has a customer with `credit_allowed` (`credit_not_allowed`); and the credit limit rule
 of [workflows.md section 4.7](workflows.md#47-credit-limit-modes) (`credit_limit_exceeded`,
 `credit_override_required`). The `AFTER` seal trigger creates the `sale_issue` movements (§11.1), whose stock
-`CHECK` makes overselling abort the whole batch, header included (SL15). An opening-balance sale carries
+`CHECK` makes overselling abort the whole batch, header included (SL15). The same trigger creates the receipt: a `customer_payments` row with id `receipt_payment_id` (walk-in: `walk_in_sale_id` = the sale), its allocation (customer sales; walk-in allocations come from the payment trigger) and, through the payment trigger, the cash row (US6). An opening-balance sale carries
 `subtotal = total = amount owed` and `discount = 0`, so it satisfies `total = subtotal - discount` (the earlier
 text said `subtotal = discount = 0`, which contradicted that `CHECK`).
 Void: allowed from `posted` only while the sale has **no active allocation** (`void_blocked_active_allocations`;
 for walk-in sales the cascade below) and **no posted return** (`void_blocked_active_returns`); the `AFTER` trigger
-writes the reversal movements. An `unsealed` sale can be voided without any effect (abandon), provided it has
-no active allocation.
+writes the reversal movements. An `unsealed` sale can be voided without any effect (abandon): it has no payment or allocation to reverse (US5).
 Indexes: `(location_id, sale_date)`, `(customer_id, sale_date)`, partial `(customer_id) WHERE status = 'posted' AND paid_paisa + credited_paisa < total_paisa` (open invoices), `(sale_date)`.
 
 ### 8.2 `sale_items`
@@ -862,12 +867,12 @@ payment per return. Triggers (all inside the batch, see [workflows.md §1](workf
   in the wrong account or at the wrong location. A `return_credit` payment never creates a cash row.
 - **Walk-in (class A).** A `BEFORE INSERT` trigger on `customer_payments` for `customer_id IS NULL`
   requires: `method <> 'return_credit'`; `walk_in_sale_id` names a walk-in sale (`customer_id IS NULL`) that
-  is **`unsealed` or `posted`** at the **same location** whose `total_paisa` equals `amount_paisa`. An
+  is **`posted`** at the **same location** whose `total_paisa` equals `amount_paisa`. An
   `AFTER INSERT` trigger then **creates the single allocation** (id from `randomblob`, mode `at_sale`), so
   the sale is paid in full by construction. The allocation `BEFORE INSERT` trigger refuses any
   allocation of a walk-in payment to a sale other than `walk_in_sale_id`, or for a different amount. The
-  **sale's seal trigger** refuses to post a walk-in sale that has no such payment
-  (`walk_in_not_paid_in_full`), so a walk-in sale that is posted is always paid in full (class A, prototype #3
+  **sale's seal trigger** refuses to post a walk-in sale whose declared receipt is not its total
+  (`walk_in_not_paid_in_full`) and then creates the payment itself, so a walk-in sale that is posted is always paid in full (class A, prototype #3
   SL6-SL7; this replaces the former class B guard of demo #2 W6/W7). A walk-in payment can only ever settle its
   own sale, in full, once, and never leaves credit on account.
   **Walk-in voids.** A walk-in payment cannot be voided or its allocation reversed directly
@@ -905,7 +910,7 @@ Links a payment to an invoice. Allocation is **append-only**; reversal sets `sta
 | +P                                              |      |                                                                                                    |
 
 Partial unique `(customer_payment_id, sale_id) WHERE status = 'active'`. Indexes `(sale_id)`, `(customer_payment_id)`.
-`BEFORE INSERT` trigger: the payment must be `posted` and the sale `unsealed` or `posted` (an allocation to an unsealed sale is how a walk-in payment, and a customer's payment taken with the sale, are inserted before the seal), and either the payment and the sale have the
+`BEFORE INSERT` trigger: the payment must be `posted` and the sale **`posted`** (never `unsealed`: the payment taken with a sale is created by the sale's seal, after the sale is posted), and either the payment and the sale have the
 **same non-NULL `customer_id`**, or the payment is a walk-in payment and the allocation is exactly
 `(walk_in_sale_id, amount_paisa)`. A `BEFORE UPDATE` trigger allows only `active -> reversed` with every
 other column unchanged. Triggers keep

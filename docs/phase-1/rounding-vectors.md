@@ -57,46 +57,48 @@ line total** once everything is returned, and no return can ever credit more tha
 
 ## 5. Vectors (copy into the shared test in the implementation phase)
 
-Format: `qty_milli`, `unit_price_paisa` → expected `gross_paisa` (rule R1). The first column pair covers exact
-ties (`.5` paisa rounds **up**), just-below ties, and the proposed bounds.
+Format: `qty_milli`, `unit_price_paisa` → expected `gross_paisa` (rule R1). The rows cover exact ties (a half
+paisa rounds **up**), values just below a tie, and the proposed bounds.
 
-| qty_milli  | unit_price_paisa | expected gross_paisa | Note                                       |
-| ---------- | ---------------- | -------------------- | ------------------------------------------ |
-| 1          | 1                | 0                    | 0.001 paisa                                |
-| 1          | 499              | 0                    | just below the tie                         |
-| 1          | 500              | 1                    | exact tie rounds up                        |
-| 1          | 501              | 1                    |                                            |
-| 1          | 999              | 1                    |                                            |
-| 1          | 1000             | 1                    |                                            |
-| 2          | 249              | 0                    | 0.498                                      |
-| 2          | 250              | 1                    | exact tie                                  |
-| 3          | 166              | 0                    | 0.498                                      |
-| 3          | 167              | 1                    | 0.501                                      |
-| 7          | 143              | 1                    | 1.001                                      |
-| 333        | 3                | 1                    | 0.999                                      |
-| 499        | 1                | 0                    | 0.499                                      |
-| 500        | 1                | 1                    | exact tie                                  |
-| 501        | 1                | 1                    |                                            |
-| 1000       | 1                | 1                    |                                            |
-| 1000       | 1000             | 1000                 | 1 unit at 10.00                            |
-| 1500       | 333              | 500                  | 1.5 units: 499.5 rounds up                 |
-| 2500       | 100              | 250                  |                                            |
-| 999        | 999              | 998                  | 997.999 would be 998 (0.998001e3)          |
-| 12345      | 6789             | 83810                |                                            |
-| 5          | 99               | 0                    | 0.495                                      |
-| 5          | 100              | 1                    | 0.5 exact tie                              |
-| 100000000  | 10000000         | 1000000000000        | proposed maximum line                      |
-| 100000000  | 9999999          | 999999900000         |                                            |
-| 99999999   | 10000000         | 999999990000         |                                            |
-| 100000000  | 1                | 100000               |                                            |
-| 1          | 10000000         | 10000                |                                            |
-| 100000000  | 499              | 49900000             |                                            |
-| 999999999  | 10000000         | 9999999990000        | above the proposed bound; still exact      |
-| 1000000000 | 100000000        | 100000000000000      | beyond bounds, `Number` still exact        |
-| 1000000000 | 1000000000       | 1000000000000000     | beyond `2^53` intermediate: needs `BigInt` |
+| qty_milli  | unit_price_paisa | expected gross_paisa | Note                                            |
+| ---------- | ---------------- | -------------------- | ----------------------------------------------- |
+| 1          | 1                | 0                    | 0.001 paisa                                     |
+| 1          | 499              | 0                    | just below the tie                              |
+| 1          | 500              | 1                    | exact tie rounds up                             |
+| 1          | 501              | 1                    |                                                 |
+| 1          | 999              | 1                    |                                                 |
+| 1          | 1000             | 1                    |                                                 |
+| 2          | 249              | 0                    | 0.498                                           |
+| 2          | 250              | 1                    | exact tie                                       |
+| 3          | 166              | 0                    | 0.498                                           |
+| 3          | 167              | 1                    | 0.501                                           |
+| 7          | 143              | 1                    | 1.001                                           |
+| 333        | 3                | 1                    | 0.999                                           |
+| 499        | 1                | 0                    | 0.499                                           |
+| 500        | 1                | 1                    | exact tie                                       |
+| 501        | 1                | 1                    |                                                 |
+| 1000       | 1                | 1                    |                                                 |
+| 1000       | 1000             | 1000                 | 1 unit at 10.00                                 |
+| 1500       | 333              | 500                  | 1.5 units: 499.5 rounds up                      |
+| 2500       | 100              | 250                  |                                                 |
+| 999        | 999              | 998                  | product 998001, plus 500 = 998501, / 1000 = 998 |
+| 12345      | 6789             | 83810                |                                                 |
+| 5          | 99               | 0                    | 0.495                                           |
+| 5          | 100              | 1                    | 0.5 exact tie                                   |
+| 100000000  | 10000000         | 1000000000000        | proposed maximum line                           |
+| 100000000  | 9999999          | 999999900000         |                                                 |
+| 99999999   | 10000000         | 999999990000         |                                                 |
+| 100000000  | 1                | 100000               |                                                 |
+| 1          | 10000000         | 10000                |                                                 |
+| 100000000  | 499              | 49900000             |                                                 |
+| 999999999  | 10000000         | 9999999990000        | above the proposed bound; still exact           |
+| 1000000000 | 100000000        | 100000000000000      | beyond bounds, `Number` still exact             |
+| 1000000000 | 1000000000       | 1000000000000000     | beyond `2^53` intermediate: needs `BigInt`      |
 
-(The expected values come from the exact reference. Note: the table rows 999 × 999 shows `998`; the product
-is `998,001`, plus 500 is `998,501`, integer-divided by 1000 is `998`.)
+Worked example, 999 x 999: the product is `998001`; adding 500 gives `998501`; integer division by 1000 gives `998`.
+The exact value is 998.001 paisa, which is below the half-paisa tie, so rounding to the nearest paisa gives `998`.
+The expected values in the table were produced by the exact reference and agree with the SQLite expression
+`(qty_milli * unit_price_paisa + 500) / 1000` on every row.
 
 **R2 (conversion) vectors:** `entered=1, num=1, den=2` → `1` (tie rounds up); `entered=3, num=1, den=2` →
 `2`; `entered=5, num=1, den=2` → `3`; `entered=1, num=1, den=3` → `0`; `entered=2, num=1, den=3` → `1`.
