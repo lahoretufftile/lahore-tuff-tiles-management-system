@@ -12,13 +12,14 @@ foreign-key column. Notes on reading them:
 
 - Left symbol = the parent side as seen from the child: `||` for a required foreign key, `|o` for a
   nullable one (the child may have no parent).
-- `||--|{` marks a line table whose "at least one line" rule is enforced by a **guard**, not structurally.
+- `||--|{` marks a line table whose "at least one line" rule is enforced by the **seal trigger** (class A, see "Sealed posting" in [tables.md](tables.md)): the document is inserted `unsealed` and inert, and the `BEFORE UPDATE OF status` trigger refuses to post it without lines (`sale_has_no_lines`, `return_has_no_lines`, `purchase_has_no_lines`, `adjustment_has_no_lines`, `production_no_materials`). It is **not** a structural constraint (the diagram cannot show "at least one"), and it is not a Worker guard. Demonstrated in SQLite only (prototype #3 SL1, R1, U1, A-series, P1); D1 behaviour of these triggers is unverified. The Worker must still send the seal (class W).
   Sales and purchases use `o{` because an `opening_balance` document has no lines.
 - `||--o|` / `|o--o|` mark one-to-one links **backed by a declared unique constraint or index**: a subtype
   row (`products`, `raw_materials`: the primary key), the single return-credit payment of a return and the single
   payment of a walk-in sale (partial unique indexes), a reversal pair (`UNIQUE` on the `reverses_*` column), and
   `stock_balances.last_movement_id` (`UNIQUE`, plus a composite foreign key so the movement belongs to the same
   location, item and bucket).
+- **`sales.receipt_payment_id` has no line in these diagrams (E-3).** It is `UNIQUE` and names the payment the seal creates, but it is not a declared foreign key, because the header exists before the payment does. It is therefore not one of the 104 relationships and is deliberately not drawn; the rationale, implications and safeguards are in [tables.md section 8.1](tables.md#81-sales). Only `customer_payments.walk_in_sale_id` (a declared foreign key) is drawn between a sale and its walk-in payment.
 - **Cash rows.** `customer_payments`, `supplier_payments`, `expenses` and `sale_returns` each relate to
   `cash_transactions` as `|o--o{`: the foreign key is nullable (parent optional) and a source may have
   **one original row plus at most one reversal row**; the partial unique indexes cover originals only, so the
@@ -180,7 +181,9 @@ erDiagram
         int total_paisa
         int paid_paisa "trigger-maintained"
         int credited_paisa "trigger-maintained"
-        text status "posted or void"
+        text status "unsealed, posted or void (unsealed = inert)"
+        int receipt_paisa "declared at posting; not the current paid amount"
+        text receipt_payment_id UK "unique, NOT a declared FK (see notes)"
     }
     customer_payments {
         text id PK

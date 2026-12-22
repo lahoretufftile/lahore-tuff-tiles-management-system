@@ -104,3 +104,5 @@ Severity is for this business if the risk is left unmitigated.
 Run [d1-validation-checklist.md](d1-validation-checklist.md) (tier T0 first). Nothing in this design is claimed
 compatible with Cloudflare D1 until its result log is complete. Recommend naming every `CHECK` constraint (D-2)
 so the Worker can map constraint failures to messages.
+
+Open point to settle when the migration is written (not decided here): whether `stock_transfer_items.entered_unit_id`, `factor_num` and `factor_den` are nullable until dispatch (the catalogue lists the foreign key as required, while the snapshot is filled at dispatch). Also still open and not tested: a direct `DELETE` of a posted payment (`sales.receipt_payment_id` is not a foreign key, see tables.md §8.1).

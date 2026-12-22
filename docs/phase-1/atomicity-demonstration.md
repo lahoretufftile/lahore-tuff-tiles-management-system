@@ -18,11 +18,15 @@ is enforced inside the batch**, and shows what goes wrong when it is not.
   statement raises an error it rolls back **everything**. A statement that changes zero rows is **not**
   an error (this is also true of D1/SQLite). After each scenario the program compares row counts and
   stock with the state before; "NOTHING changed" means the whole database was identical.
-- It proves the **logic** of the design (constraints, triggers and guards inside one atomic unit).
-  It does **not** prove D1 behaviour: D1's SQLite build may differ (the prototype therefore uses one
+- It demonstrates, **in SQLite only**, the logic of the design (constraints, triggers and guards inside one atomic
+  unit). It does **not** show D1 behaviour: D1's SQLite build may differ (the prototype therefore uses one
   literal-message trigger per guard label), D1's request limits and error text were not exercised, and the
-  concurrency test serialises writers in the same way D1 does but is not a D1 run. **Re-run the equivalent
-  tests on a local D1 emulator in the implementation phase.**
+  concurrency test serialises writers with a SQLite file lock: whether D1 serialises writes the same way is
+  **unverified**, and no SQLite concurrency result establishes D1 concurrency behaviour. The zero-row-`UPDATE` rule
+  is SQLite behaviour that the design assumes for D1 (checklist D-2). **Re-run the equivalent tests on real D1 in
+  the implementation phase; D1 compatibility is a mandatory gate before any migration.**
+- **Evidence status:** all results here are SQLite evidence only; the complete 45-table design has never been run as
+  one schema; checklist items D-1 to D-14 and R-1 remain unverified.
 
 ## The important point: a check after `db.batch()` cannot roll anything back
 
@@ -712,7 +716,7 @@ with `ORDER BY seq DESC LIMIT 1`.
 [RC26b original and reversal cash rows are in the same account and cancel] PASS  [('customer_receipt', 2000, 'CA-LA2'), ('reversal', -2000, 'CA-LA2')]
 [RC27 void the walk-in sale RW1: the cascade reverses the cash row in the cheque's account] expect=ok: PASS  COMMITTED
 [RC27b walk-in original and reversal rows share the account] PASS  [('customer_receipt', 2000, 'CA-LA'), ('reversal', -2000, 'CA-LA')]
-[RC28 cash by account (sale payments, net of voids) equals declared receipts of posted sales, by account, plus the stand-alone payments] PASS  cash rows by account=[('CA-LA', 164500), ('CA-LA2', 1000)]; declared receipts of posted sales=[('CA-LA', 166400), ('CA-LA2', 3000)]
+[RC28 listing: cash rows by account versus receipts declared by posted sales (stand-alone payments are in the cash side only; the asserting check is RC28b)] INFORMATIONAL (not an assertion, not counted)  cash rows by account=[('CA-LA', 164500), ('CA-LA2', 1000)]; declared receipts of posted sales=[('CA-LA', 166400), ('CA-LA2', 3000)]
 [RC28b account CA-LA2: cash total equals the receipts declared for it by posted sales] PASS  cash=1000 declared=1000
 
 == GROUP 2: unsealed purchase and supplier-payment ordering ==
@@ -737,8 +741,9 @@ with `ORDER BY seq DESC LIMIT 1`.
 [SU14 void SP-E while its allocation is active] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
 [SU15 void the payment SPY5 while its allocation is active] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
 [SU16 void the purchase first, reversal of the allocation second (wrong order)] expect=void_blocked_active_allocations: PASS  ROLLED BACK -> void_blocked_active_allocations
-[SU17 reverse the allocation, void the purchase (stock reversed) and the payment (cash reversed) in the right order] expect=ok: PASS  COMMITTED
+[SU17 reverse the allocation, void the purchase and void the payment, in the right order (this row asserts only that the batch commits; SU17b and SU17c assert the effects)] expect=ok: PASS  COMMITTED
 [SU17b supplier cash original and reversal in the same account] PASS  [('supplier_payment', -300, 'CA-LA'), ('reversal', 300, 'CA-LA')]
+[SU17c voiding purchase SP-E reverses its stock: one purchase_receipt +1000 and one reversal -1000, and the purchase is void] PASS  [('purchase_receipt', 1000, 0), ('reversal', -1000, 1)]
 [SU18 abandon an unsealed purchase (nothing attached to it)] expect=ok: PASS  COMMITTED
 [SU19 supplier payment: cash account of another location (composite FK)] expect=fail: PASS  ROLLED BACK -> FOREIGN KEY constraint failed
 [SU20 supplier payment without a cash account] expect=fail: PASS  ROLLED BACK -> NOT NULL constraint failed: supplier_payments.cash_account_id
@@ -781,7 +786,7 @@ with `ORDER BY seq DESC LIMIT 1`.
 [WB27 return source sale (setup)] expect=ok: PASS  COMMITTED
 [WB28 return: full batch] expect=ok: PASS  COMMITTED  facts {'st': 'posted', 'mv': 1}
 [WB29 return: lines omitted] expect=return_has_no_lines: PASS  ROLLED BACK -> return_has_no_lines
-[WB30 return: SEAL omitted -> inert (no restock, no credit, no cash)] expect=ok: PASS  COMMITTED  facts {'st': 'unsealed', 'mv': 0, 'credited': 400}
+[WB30 return: SEAL omitted -> inert (no restock, no cash, and the source sale's credited_paisa counter does not change)] expect=ok: PASS  COMMITTED  facts {'return_status': 'unsealed', 'declared_credit_to_invoice_on_unsealed_return': 400, 'restock_movements': 0, 'source_sale_credited_paisa_counter_after': 400, 'counter_changed_by': 0}
 [WB31 return: seal before the lines] expect=return_has_no_lines: PASS  ROLLED BACK -> return_has_no_lines
 [WB32 return: line after the seal] expect=document_not_unsealed: PASS  ROLLED BACK -> document_not_unsealed
 [WB33 return: more than was sold] expect=return_exceeds_sold: PASS  ROLLED BACK -> return_exceeds_sold
@@ -812,6 +817,7 @@ with `ORDER BY seq DESC LIMIT 1`.
    -- final: all 22 queries return 0
 
 SINGLE-WRITER SUMMARY: 240 scenarios, 240 as expected, unexpected: []
+COMPOSITION: 225 batch scenarios (commit or abort asserted, state unchanged on abort, the 22 reconciliation queries are additionally evaluated after each of the 59 WB scenarios) + 15 value assertions (chk) = 240 asserting results; informational lines not counted: ['RC28 listing: cash rows by account versus receipts declared by posted sales (stand-alone payments are in the cash side only; the asserting check is RC28b)']
 ```
 
 ### Concurrency run (captured output)
@@ -832,16 +838,16 @@ proves the experiment can fail.
    documents per key: [1] | recon: all 0
 [X5 four writers x 250 random operations] outcomes by operation:
    sell          committed  133  rejected by the database    0  (nothing to act on: 0)
-   pay           committed  127  rejected by the database    0  (nothing to act on: 0)
-   reverse       committed  124  rejected by the database    0  (nothing to act on: 5)
-   void_sale     committed   67  rejected by the database   41  (nothing to act on: 5)
-   return        committed  121  rejected by the database    4  (nothing to act on: 0)
-   void_return   committed  105  rejected by the database    0  (nothing to act on: 11)
+   pay           committed  125  rejected by the database    0  (nothing to act on: 0)
+   reverse       committed  125  rejected by the database    0  (nothing to act on: 5)
+   void_sale     committed   73  rejected by the database   35  (nothing to act on: 1)
+   return        committed  119  rejected by the database    3  (nothing to act on: 0)
+   void_return   committed  103  rejected by the database    0  (nothing to act on: 19)
    expense       committed  122  rejected by the database    0  (nothing to act on: 0)
-   void_payment  committed   90  rejected by the database   45  (nothing to act on: 0)
-   rejection reasons: {'void_blocked_active_allocations': 58, 'void_blocked_active_returns': 27, 'return_exceeds_invoice': 4, 'bad_state': 1}
-   unsealed documents left: 0 | reconciliation after the run: all 16 queries return 0
-   committed documents: sales 141 returns 121 payments 164 movements 437
+   void_payment  committed   87  rejected by the database   46  (nothing to act on: 4)
+   rejection reasons: {'void_blocked_active_allocations': 75, 'void_blocked_active_returns': 6, 'return_exceeds_invoice': 3}
+   unsealed documents left: 0 | reconciliation after the run: all 22 queries return 0
+   committed documents: sales 141 returns 119 payments 158 movements 439
 [X1-control, CHECK removed] both writers committed in 60/60 rounds; invoices over-settled: 60 -> violation detected, so the experiment can fail
 
 CONCURRENCY SUMMARY: 6 experiments, 6 as expected, unexpected: []
@@ -913,32 +919,51 @@ explicit seq (INTEGER PRIMARY KEY AUTOINCREMENT) before: [('M1', 1), ('M4', 4), 
 
 ### Prototype #3 results by rule
 
-| Rule (class)                                                             | Scenarios             | Result      |
-| ------------------------------------------------------------------------ | --------------------- | ----------- |
-| Sale seal: lines, totals, forgotten seal, forged `posted`                | SL1-SL5c, SL19-SL20b  | as expected |
-| Walk-in paid in full, wrong payment amount                               | SL6-SL7b              | as expected |
-| Credit `block`, `warn`, reason, per-location override                    | SL8-SL12b             | as expected |
-| Discounts, `line_total >= 0`, oversell rollback                          | SL13-SL15             | as expected |
-| Abandon, idempotent retry, opening-balance sale                          | SL16-SL18b            | as expected |
-| Balance equals ledger, forged and duplicate movements                    | B1-B6                 | as expected |
-| Returns, refunds, return credit, voids                                   | R1-R17c               | as expected |
-| Customer payment and walk-in voids                                       | V1-V11                | as expected |
-| Expenses                                                                 | X1-X8                 | as expected |
-| Purchases, adjustments and opening stock, production                     | U1-U4, A1-A6, P1-P5   | as expected |
-| Concurrency (two-writer counters, last unit, key, 4x250)                 | X1-X5 and control     | as expected |
-| Group 1: receipt fields (amount, payment id, method, account, reference) | RC1-RC28b (46 checks) | as expected |
-| Group 2: unsealed purchase and supplier-payment ordering                 | SU1-SU23 (27 checks)  | as expected |
-| Group 3: incomplete and mis-ordered Worker batches                       | WB1-WB54 (59 checks)  | as expected |
+| Rule (class)                                                             | Scenarios                                               | Result      |
+| ------------------------------------------------------------------------ | ------------------------------------------------------- | ----------- |
+| Sale seal: lines, totals, forgotten seal, forged `posted`                | SL1-SL5c, SL19-SL20b                                    | as expected |
+| Walk-in paid in full, wrong payment amount                               | SL6-SL7b                                                | as expected |
+| Credit `block`, `warn`, reason, per-location override                    | SL8-SL12b                                               | as expected |
+| Discounts, `line_total >= 0`, oversell rollback                          | SL13-SL15                                               | as expected |
+| Abandon, idempotent retry, opening-balance sale                          | SL16-SL18b                                              | as expected |
+| Balance equals ledger, forged and duplicate movements                    | B1-B6                                                   | as expected |
+| Returns, refunds, return credit, voids                                   | R1-R17c                                                 | as expected |
+| Customer payment and walk-in voids                                       | V1-V11                                                  | as expected |
+| Expenses                                                                 | X1-X8                                                   | as expected |
+| Purchases, adjustments and opening stock, production                     | U1-U4, A1-A6, P1-P5                                     | as expected |
+| Concurrency (two-writer counters, last unit, key, 4x250)                 | X1-X5 and control                                       | as expected |
+| Group 1: receipt fields (amount, payment id, method, account, reference) | RC1-RC28b (45 asserting results; RC28 is informational) | as expected |
+| Group 2: unsealed purchase and supplier-payment ordering                 | SU1-SU23 incl. SU17c (28 asserting results)             | as expected |
+| Group 3: incomplete and mis-ordered Worker batches                       | WB1-WB54 (59 asserting results)                         | as expected |
 
-**Total:** 240 single-writer scenarios and 6 concurrency experiments, no unexpected result; the 22 reconciliation
-queries (16 earlier + 6 added: sale payments equal their header, declared receipts have a payment, supplier counters, supplier allocations only on posted purchases, one cash row per supplier payment) return 0 after the single-writer run. The concurrency script was re-run against the extended schema (6/6); prototypes #1 and #2 still pass (rc 0; 50/50).
+**Total: 240 asserting results** (unchanged from the previous report, but the composition changed: RC28 was
+reclassified as informational and removed from the count, and the new assertion SU17c was added). The final
+`COMPOSITION` line of the captured output states it: **225 batch scenarios** (a statement list is run as one atomic
+batch; the result asserts commit, or abort with a named error and an unchanged database) **+ 15 value assertions**
+(`chk`: an explicit comparison of values read back from the database, e.g. RC1b, SU17b, SU17c) **= 240**. One line,
+RC28, is printed as `INFORMATIONAL` and is **not counted**. The 6 concurrency experiments are separate. By group:
+SL 30, B 8, R 24, V 12, X 8, U 4, A 6, P 6, US 10 (the earlier 108), RC 45 (36 batch + 9 value), SU 28 (22 batch + 6
+value), WB 59 (all batch scenarios, each followed by the 22 reconciliation queries).
+
+What a "scenario" asserts is narrower than what a reader may assume: **56 scenarios with `expect=ok` assert only that
+the batch committed** (e.g. R8b, a setup step, and SU17); their effects, where claimed, are asserted by a following
+value assertion (SU17b, SU17c) or by the reconciliation queries, and are otherwise only indirectly covered. A scenario
+with `expect=fail` asserts that the batch was refused for any reason and that the database was unchanged; where the
+text claims a specific cause, the expectation is the named error label (otherwise read the captured error).
+
+The 22 reconciliation queries (16 earlier + 6 added) return 0 after the single-writer run (individual results in
+[test-registry.md](test-registry.md)). Query 10 was **narrowed** in the final pass: it checks only _unsealed sales_
+(sale-line stock movements and non-zero `paid_paisa` / `credited_paisa`); its former title said "unsealed documents",
+which its SQL did not cover. Unsealed returns, purchases, adjustments and production batches are covered only by
+scenarios (WB30, WB44, WB47, WB51, US-series), not by a reconciliation query. The concurrency script was re-run against
+the extended schema (6/6); prototypes #1 (24 labelled scenarios, exits 0) and #2 (50/50) still pass.
 
 ### What prototype #3 does not prove
 
 - Nothing ran on D1 (trigger order and recursion, error delivery, migrations containing triggers, limits,
   latency): see [d1-validation-checklist.md](d1-validation-checklist.md).
 - The schema is reduced, not the real 45-table schema, and transfers were not re-run.
-- SQLite's lock is not D1's write serialisation.
+- SQLite's lock is not D1's write serialisation: **no SQLite concurrency experiment establishes D1 concurrency behaviour.**
 - The cost of the recomputed `SUM`s at real volume was not measured (checklist D-8).
 - The Worker was not written, so "the Worker calls the seal" is untested. Group 3 simulates a Worker by
   statement lists (omit a step, swap two steps, repeat a step) executed as one atomic batch; it proves what the
@@ -948,9 +973,16 @@ queries (16 earlier + 6 added: sale payments equal their header, declared receip
   document-number allocation, or of the idempotency key (the key column is `NOT NULL` here, so a missing key is
   refused, but the Worker's retry behaviour is untested); permissions; location scope; backdating; price
   correctness. A batch that omits any of these still commits in the database.
-- The receipt, method, account and reference rules are enforced by **one combined** table `CHECK` plus a
-  composite foreign key. SQLite names the whole `CHECK` expression when it fails, so scenarios RC6-RC12 prove the
-  header is refused but not which clause refused it; the clauses were not isolated one by one.
+- **RC6-RC12 test rejection of invalid receipt headers through one combined `CHECK`** (the pairing of
+  `receipt_paisa`, `receipt_payment_id`, method, account and reference is a single table `CHECK`, plus a composite
+  foreign key for the account). SQLite reports the whole `CHECK` expression, so each of these scenarios proves only that
+  _that invalid header was refused_. It is **not** claimed that each individual condition (method required, account
+  required, reference only with an amount, and so on) was independently tested: no separate test isolates a clause,
+  and the valid headers RC1-RC3 are the only control showing that the same `CHECK` accepts a correct header.
+- **Supplier-payment fields `doc_no`, `payment_date` and `notes` are not covered** by any prototype (nor are the
+  `+V` void-audit and `+P` audit columns of `supplier_payments`); no test for them was added.
+- The complete 45-table design was never executed as one schema in any engine, so foreign-key relationships among all
+  104 catalogue rows were not exercised together.
 - Several scenarios only assert "refused" (`expect=fail`) and the captured error text shows the actual cause; the
   expected error labels for the others are asserted by name.
 - The SQLite warning that an implicit `rowid` may change on `VACUUM` was **not reproduced** (above); `seq` is a precaution.
@@ -988,3 +1020,26 @@ was found in the design. What the groups established, and what they show as **in
 6. **Test-harness errors found and fixed while building the groups** (not design defects): a wrong column name,
    statement lists passed as lists, a clash of generated ids, and an RC28 expectation that ignored voided
    payments. These were corrected in the scratch scripts before the run reported above.
+
+### Corrections made in the final pass to the evidence itself
+
+- **W-2 (SU17).** The row said "stock reversed" but asserted only that the batch committed. It is now titled for what
+  it asserts, and two value assertions carry the effects: **SU17b** (supplier cash original and reversal in the same
+  account) and **SU17c** (purchase `SP-E` has exactly one `purchase_receipt +1000` and one `reversal -1000`, and its
+  status is `void`). SU17c is new in this pass; its captured output is in the run above.
+- **W-3 (RC28).** RC28 only printed two listings and passed unconditionally. It is now printed as `INFORMATIONAL`,
+  not counted, and RC28b remains the assertion (account `CA-LA2` only). Totals: **240 asserting results (225 batch
+  scenarios + 15 value assertions)**, 1 informational line, 6 concurrency experiments.
+- **WB30 (what `credited` meant).** The old output printed `credited: 400` for an _unsealed_ return. Investigation of the
+  scratch script showed that the value is the source sale's **`sales.credited_paisa` counter**, which is the sum of the
+  `credit_to_invoice_paisa` of that sale's **posted** returns. The 400 was already there **before** the WB30 batch: it comes from
+  the posted return of scenario WB28 on the same source sale. The unsealed return's own header declares
+  `credit_to_invoice_paisa = 400`, but that is a _declared_ amount on an inert document; it contributes **0** to the
+  counter. The old assertion (`credited == 400`) could not distinguish "the unsealed return credited nothing" from
+  "400 was credited"; it passed for the right reason only by coincidence of the earlier return. The scratch test now reads the counter
+  before the batch and asserts a **delta of 0**, and labels both values: `declared_credit_to_invoice_on_unsealed_return = 400`
+  (declared, not posted) and `source_sale_credited_paisa_counter_after = 400` with `counter_changed_by = 0` (posted).
+  Resolved: nothing was credited by the unsealed return.
+- **Query 10 (reconciliation).** Title narrowed to what its SQL checks (see above).
+- **R8b.** The row is named "forge a return_credit payment ... " but is a _setup_ step (a return with a cash refund only,
+  expected to commit). The forgery attempt is **R8c**, which is refused. R8b asserts only the commit.

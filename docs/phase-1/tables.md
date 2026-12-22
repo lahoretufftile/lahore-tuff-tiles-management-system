@@ -3,6 +3,8 @@
 **PROPOSAL — not implemented.** Dialect: SQLite as provided by Cloudflare D1. Foreign keys are always
 enforced in D1.
 
+> **Evidence status.** Enforcement claims in this document describe the **design** and are demonstrated, where marked, only in SQLite prototypes (reduced schemas, scratch scripts outside the repository). The complete 45-table schema has not been run anywhere, and nothing has run on D1; D-1 to D-14 and R-1 are unverified. Read "cannot", "never" and "impossible" in this document in that light. See the evidence-status note in [README.md](README.md).
+
 ## 1. Conventions
 
 | Topic        | Rule                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -62,7 +64,7 @@ What happens if the Worker gets it wrong:
 | Seals twice, or voids twice                                  | `bad_state`.                                                                                                               |
 | Inserts a ledger row by hand                                 | Refused: the source row must be `posted`, the row must equal it, and `(source, type)` is unique.                           |
 
-**An unsealed sale can never hold money (class A).** The payment taken with a sale is **not** a Worker-inserted
+**An unsealed sale is designed never to hold money (class A; demonstrated in SQLite prototype #3 only, D1 unverified).** The payment taken with a sale is **not** a Worker-inserted
 row. The Worker declares it in the sale header (`receipt_paisa`, `receipt_payment_id`, with method and cash
 account, §8.1) and the **seal trigger itself creates** the payment, its allocation and (through the existing
 payment trigger) its cash row. Allocations and walk-in payments can be inserted only against a `posted` sale
@@ -346,7 +348,7 @@ Unique expression index `(setting_key, ifnull(location_id, ''))`.
 Proposed keys: `company_name`, `currency` (`PKR`), `timezone` (`Asia/Karachi`), `fiscal_year_start_month` (7),
 `discounts_enabled`, `credit_limit_mode` (`block`/`warn`), `backdate_days_allowed`,
 `transfer_receive_overdue_days`, `invoice_footer_text`, `thermal_printer_width_mm`, `default_language`.
-There is deliberately **no** `allow_negative_stock` setting: stock can never go negative in v1
+There is deliberately **no** `allow_negative_stock` setting: the design refuses negative stock in v1 (`CHECK`; SQLite-tested, D1 unverified)
 (`CHECK (quantity_milli >= 0)` on `stock_balances`, decision D-14). A table `CHECK` cannot be switched off by
 a setting, so offering one would have been a contradiction. If the owner later wants to sell before stock is
 entered, that is a schema change (owner-questions Q-15 / Q-40), not a setting.
@@ -462,38 +464,38 @@ Also `UNIQUE (id, item_type)`. Each **subtype table** (`products`, `raw_material
 `item_type` column and a **typed composite foreign key** `FOREIGN KEY (item_id, item_type) REFERENCES
 items (id, item_type)`, so a product row can only describe an item whose type is `product`.
 Every **child table** (sale lines, recipes, purchase lines, ...) is then a plain foreign key to
-`products (item_id)` or `raw_materials (item_id)`; that is what makes it impossible for a raw
+`products (item_id)` or `raw_materials (item_id)`; that is what is designed to make it impossible for a raw
 material to appear in a sale or a product in a recipe. Tables that accept either kind
 (`stock_movements`, `stock_balances`, adjustments, transfers, conversions) reference `items (id)`.
 
 ### 4.4 `products`
 
-| Column         | Type | Rules                                                                                                     |
-| -------------- | ---- | --------------------------------------------------------------------------------------------------------- |
-| `item_id`      | TEXT | **PK**                                                                                                    |
-| `item_type`    | TEXT | NN, default and `CHECK = 'product'`; typed composite FK `(item_id, item_type)` to `items (id, item_type)` |
-| `category_id`  | TEXT | FK `product_categories`, NN                                                                               |
-| `design`       | TEXT | design/pattern name                                                                                       |
-| `size`         | TEXT | e.g. `12x12`                                                                                              |
-| `thickness_mm` | INT  | `CHECK > 0`                                                                                               |
-| `finish`       | TEXT |                                                                                                           |
-| `shade`        | TEXT |                                                                                                           |
-| `grade`        | TEXT |                                                                                                           |
-| `is_sellable`  | BOOL | NN, default 1                                                                                             |
-| `description`  | TEXT |                                                                                                           |
-| +M             |      |                                                                                                           |
+| Column         | Type | Rules                                                                                                                                                           |
+| -------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item_id`      | TEXT | **PK**, and the first column of the typed composite FK `(item_id, item_type)` to `items (id, item_type)` (see `item_type`); catalogue row `items` -> `products` |
+| `item_type`    | TEXT | NN, default and `CHECK = 'product'`; typed composite FK `(item_id, item_type)` to `items (id, item_type)`                                                       |
+| `category_id`  | TEXT | FK `product_categories`, NN                                                                                                                                     |
+| `design`       | TEXT | design/pattern name                                                                                                                                             |
+| `size`         | TEXT | e.g. `12x12`                                                                                                                                                    |
+| `thickness_mm` | INT  | `CHECK > 0`                                                                                                                                                     |
+| `finish`       | TEXT |                                                                                                                                                                 |
+| `shade`        | TEXT |                                                                                                                                                                 |
+| `grade`        | TEXT |                                                                                                                                                                 |
+| `is_sellable`  | BOOL | NN, default 1                                                                                                                                                   |
+| `description`  | TEXT |                                                                                                                                                                 |
+| +M             |      |                                                                                                                                                                 |
 
 Indexes: `(category_id)`; `(design, size, shade)`.
 
 ### 4.5 `raw_materials`
 
-| Column           | Type | Rules                                                                                                          |
-| ---------------- | ---- | -------------------------------------------------------------------------------------------------------------- |
-| `item_id`        | TEXT | **PK**                                                                                                         |
-| `item_type`      | TEXT | NN, default and `CHECK = 'raw_material'`; typed composite FK `(item_id, item_type)` to `items (id, item_type)` |
-| `material_group` | TEXT | e.g. cement, sand, aggregate, pigment                                                                          |
-| `description`    | TEXT |                                                                                                                |
-| +M               |      |                                                                                                                |
+| Column           | Type | Rules                                                                                                                                                                |
+| ---------------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `item_id`        | TEXT | **PK**, and the first column of the typed composite FK `(item_id, item_type)` to `items (id, item_type)` (see `item_type`); catalogue row `items` -> `raw_materials` |
+| `item_type`      | TEXT | NN, default and `CHECK = 'raw_material'`; typed composite FK `(item_id, item_type)` to `items (id, item_type)`                                                       |
+| `material_group` | TEXT | e.g. cement, sand, aggregate, pigment                                                                                                                                |
+| `description`    | TEXT |                                                                                                                                                                      |
+| +M               |      |                                                                                                                                                                      |
 
 ### 4.6 `item_unit_conversions`
 
@@ -597,19 +599,20 @@ belongs to its own location).
 
 ### 6.1 `purchases`
 
-| Column                                            | Type | Rules                                                                                                        |
-| ------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------ |
-| `id`                                              | ULID | PK                                                                                                           |
-| `location_id`                                     | TEXT | FK `locations`, NN — the **receiving** location                                                              |
-| `doc_no`                                          | TEXT | NN, `UNIQUE`                                                                                                 |
-| `purchase_type`                                   | TEXT | NN, default `'purchase'`, `CHECK IN ('purchase','opening_balance')`                                          |
-| `supplier_id`                                     | TEXT | FK `suppliers`, NN                                                                                           |
-| `supplier_invoice_no`                             | TEXT | supplier's own reference                                                                                     |
-| `purchase_date`                                   | DATE | NN                                                                                                           |
-| `subtotal_paisa`, `discount_paisa`, `total_paisa` | INT  | NN, `>= 0`; `CHECK (total = subtotal - discount)`                                                            |
-| `paid_paisa`                                      | INT  | NN, default 0. Trigger-maintained and counter-protected (§1). `CHECK (paid_paisa BETWEEN 0 AND total_paisa)` |
-| `notes`                                           | TEXT |                                                                                                              |
-| +IDEM, +P, +S                                     |      | Status `unsealed \| posted \| void`                                                                          |
+| Column                                            | Type | Rules                                                                                                                                                                                                 |
+| ------------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                                              | ULID | PK                                                                                                                                                                                                    |
+| `location_id`                                     | TEXT | FK `locations`, NN — the **receiving** location                                                                                                                                                       |
+| `doc_no`                                          | TEXT | NN, `UNIQUE`                                                                                                                                                                                          |
+| `purchase_type`                                   | TEXT | NN, default `'purchase'`, `CHECK IN ('purchase','opening_balance')`                                                                                                                                   |
+| `supplier_id`                                     | TEXT | FK `suppliers`, NN                                                                                                                                                                                    |
+| `supplier_invoice_no`                             | TEXT | supplier's own reference                                                                                                                                                                              |
+| `purchase_date`                                   | DATE | NN                                                                                                                                                                                                    |
+| `subtotal_paisa`, `discount_paisa`, `total_paisa` | INT  | NN, `>= 0`; `CHECK (total = subtotal - discount)`                                                                                                                                                     |
+| `paid_paisa`                                      | INT  | NN, default 0. Trigger-maintained and counter-protected (§1). `CHECK (paid_paisa BETWEEN 0 AND total_paisa)`                                                                                          |
+| `notes`                                           | TEXT |                                                                                                                                                                                                       |
+| +IDEM, +P, +S                                     |      | Status `unsealed \| posted \| void`                                                                                                                                                                   |
+| `replaces_id`                                     | TEXT | FK `purchases` (self-reference), NULL. From the `+V`/`+S` shorthand: the earlier document this one replaces, if it is a correction. Catalogue (section 12) row: `purchases` -> `purchases`, optional. |
 
 Indexes: `(supplier_id, purchase_date)`, `(location_id, purchase_date)`, partial unique
 `(supplier_id, supplier_invoice_no) WHERE supplier_invoice_no IS NOT NULL AND status = 'posted'`
@@ -622,44 +625,46 @@ trigger creates the `purchase_receipt` movements. Void is refused while an activ
 
 ### 6.2 `purchase_items`
 
-| Column             | Type | Rules                                                                                |
-| ------------------ | ---- | ------------------------------------------------------------------------------------ |
-| `id`               | ULID | PK                                                                                   |
-| `purchase_id`      | TEXT | FK `purchases`, NN                                                                   |
-| `line_no`          | INT  | NN, `>= 1`                                                                           |
-| `item_id`          | TEXT | NN; FK `raw_materials` (`item_id`)                                                   |
-| +Q (`p_` = none)   |      | `entered_qty_milli`, `entered_unit_id`, `factor_num`, `factor_den`, `base_qty_milli` |
-| `unit_price_paisa` | INT  | NN, `>= 0`, per **entered** unit                                                     |
-| `line_total_paisa` | INT  | NN, `CHECK (line_total_paisa = (entered_qty_milli * unit_price_paisa + 500) / 1000)` |
-| `note`             | TEXT |                                                                                      |
-| +P                 |      |                                                                                      |
+| Column             | Type | Rules                                                                                                                                                                |
+| ------------------ | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`               | ULID | PK                                                                                                                                                                   |
+| `purchase_id`      | TEXT | FK `purchases`, NN                                                                                                                                                   |
+| `line_no`          | INT  | NN, `>= 1`                                                                                                                                                           |
+| `item_id`          | TEXT | NN; FK `raw_materials` (`item_id`)                                                                                                                                   |
+| +Q (`p_` = none)   |      | `entered_qty_milli`, `entered_unit_id`, `factor_num`, `factor_den`, `base_qty_milli`                                                                                 |
+| `entered_unit_id`  | TEXT | FK `units`, NN. From the `+Q` shorthand (the unit the user typed; the factor columns snapshot its conversion). Catalogue row: `units` -> `purchase_items`, required. |
+| `unit_price_paisa` | INT  | NN, `>= 0`, per **entered** unit                                                                                                                                     |
+| `line_total_paisa` | INT  | NN, `CHECK (line_total_paisa = (entered_qty_milli * unit_price_paisa + 500) / 1000)`                                                                                 |
+| `note`             | TEXT |                                                                                                                                                                      |
+| +P                 |      |                                                                                                                                                                      |
 
 Unique `(purchase_id, line_no)`. Index `(item_id)`.
 Buying finished goods for resale is **not** supported (raw materials only) — see owner questions.
 
 ### 6.3 `supplier_payments`
 
-| Column              | Type | Rules                                                                                                      |
-| ------------------- | ---- | ---------------------------------------------------------------------------------------------------------- |
-| `id`                | ULID | PK                                                                                                         |
-| `location_id`       | TEXT | FK `locations`, NN — the location **paying** out                                                           |
-| `doc_no`            | TEXT | NN, `UNIQUE`                                                                                               |
-| `supplier_id`       | TEXT | FK `suppliers`, NN                                                                                         |
-| `payment_date`      | DATE | NN                                                                                                         |
-| `amount_paisa`      | INT  | NN, `CHECK > 0`                                                                                            |
-| `unallocated_paisa` | INT  | NN, `CHECK (unallocated_paisa BETWEEN 0 AND amount_paisa)`. Trigger-maintained and counter-protected (§1). |
-| `method`            | TEXT | NN, `CHECK IN ('cash','bank_transfer','cheque','mobile_wallet')`                                           |
-| `cash_account_id`   | TEXT | NN; composite FK `(cash_account_id, location_id)` → `cash_accounts (id, location_id)`                      |
-| `reference_no`      | TEXT |                                                                                                            |
-| `notes`             | TEXT |                                                                                                            |
-| +IDEM, +P, +V       |      |                                                                                                            |
+| Column              | Type | Rules                                                                                                                                                                                                                         |
+| ------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                | ULID | PK                                                                                                                                                                                                                            |
+| `location_id`       | TEXT | FK `locations`, NN — the location **paying** out                                                                                                                                                                              |
+| `doc_no`            | TEXT | NN, `UNIQUE`                                                                                                                                                                                                                  |
+| `supplier_id`       | TEXT | FK `suppliers`, NN                                                                                                                                                                                                            |
+| `payment_date`      | DATE | NN                                                                                                                                                                                                                            |
+| `amount_paisa`      | INT  | NN, `CHECK > 0`                                                                                                                                                                                                               |
+| `unallocated_paisa` | INT  | NN, `CHECK (unallocated_paisa BETWEEN 0 AND amount_paisa)`. Trigger-maintained and counter-protected (§1).                                                                                                                    |
+| `method`            | TEXT | NN, `CHECK IN ('cash','bank_transfer','cheque','mobile_wallet')`                                                                                                                                                              |
+| `cash_account_id`   | TEXT | NN; composite FK `(cash_account_id, location_id)` → `cash_accounts (id, location_id)`                                                                                                                                         |
+| `reference_no`      | TEXT |                                                                                                                                                                                                                               |
+| `notes`             | TEXT |                                                                                                                                                                                                                               |
+| +IDEM, +P, +V       |      |                                                                                                                                                                                                                               |
+| `replaces_id`       | TEXT | FK `supplier_payments` (self-reference), NULL. From the `+V`/`+S` shorthand: the earlier document this one replaces, if it is a correction. Catalogue (section 12) row: `supplier_payments` -> `supplier_payments`, optional. |
 
 Indexes: `(supplier_id, payment_date)`, `(location_id, payment_date)`, `(cash_account_id)`.
 Triggers (class A): `AFTER INSERT` creates the `cash_transactions` row (id = payment id, `txn_type =
 'supplier_payment'`, `-amount_paisa`, same account and location); `BEFORE UPDATE OF status` refuses a void
 while any active allocation exists (`void_blocked_active_allocations`) and refuses any status change except
 `posted -> void` (`bad_state`); `AFTER UPDATE OF status` writes the exact negative cash reversal row.
-`unallocated_paisa` is counter-protected (§1). Prototype-tested in demo #2 (S1-S9).
+`unallocated_paisa` is counter-protected (§1). Prototype-tested in demo #2 (S1-S9) and, in sealed-purchase order, in prototype #3 (SU1-SU23, WB38-WB44). **Not covered by any prototype:** `doc_no`, `payment_date` and `notes` (and the `+V` void-audit columns and `+P` audit columns, and any `+IDEM` behaviour beyond a unique idempotency key). They are specified only; no test exercised them, and none was added in this pass.
 
 ### 6.4 `supplier_payment_allocations`
 
@@ -675,9 +680,9 @@ while any active allocation exists (`void_blocked_active_allocations`) and refus
 
 Partial unique `(supplier_payment_id, purchase_id) WHERE status = 'active'`.
 Triggers keep `purchases.paid_paisa` and `supplier_payments.unallocated_paisa` in step; `CHECK`
-constraints on those columns (`0 <= paid <= total`, `0 <= unallocated <= amount`) make over-allocation
-and over-settling impossible, including under a race (the later statement fails and the whole batch rolls
-back). Both documents must be `posted` and the supplier equal (trigger). A supplier payment's cash row
+constraints on those columns (`0 <= paid <= total`, `0 <= unallocated <= amount`) are designed to refuse over-allocation
+and over-settling, including under a race (the later statement fails and the whole batch rolls
+back; SQLite-tested with a file lock, D1 concurrency unverified). Both documents must be `posted` and the supplier equal (trigger). A supplier payment's cash row
 (`-amount_paisa`, same account and location) is created by the same auto-ledger rule as a customer
 payment. **Voiding** a purchase is refused by trigger while it has an active allocation; voiding a
 supplier payment requires its allocations to be reversed first, in the same batch.
@@ -725,20 +730,22 @@ Unique `(recipe_id, raw_material_id)`. Trigger: refuse changes once a batch refe
 
 ### 7.3 `production_batches`
 
-| Column                  | Type | Rules                                                                                                                                               |
-| ----------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                    | ULID | PK                                                                                                                                                  |
-| `location_id`           | TEXT | FK `locations`, NN. Trigger: `can_produce = 1`.                                                                                                     |
-| `doc_no`                | TEXT | NN, `UNIQUE`                                                                                                                                        |
-| `batch_date`            | DATE | NN                                                                                                                                                  |
-| `product_id`            | TEXT | NN; FK `products` (`item_id`)                                                                                                                       |
-| `recipe_id`             | TEXT | FK `recipes`, NN. Trigger: recipe's product = batch product.                                                                                        |
-| `scale_milli`           | INT  | NN, `CHECK > 0` — multiples of the standard batch (1000 = one batch, 2500 = 2.5 batches)                                                            |
-| `planned_output_milli`  | INT  | NN, `>= 0` = `recipe.batch_output_milli × scale`                                                                                                    |
-| `good_` +Q              |      | `good_entered_qty_milli`, `good_entered_unit_id`, `good_factor_num`, `good_factor_den`, `good_base_qty_milli` (here `>= 0`: a batch may yield zero) |
-| `rejected_output_milli` | INT  | NN, default 0, `>= 0`. Rejected finished pieces. **Not added to stock.**                                                                            |
-| `notes`                 | TEXT |                                                                                                                                                     |
-| +IDEM, +P, +S           |      | Status `unsealed \| posted \| void`                                                                                                                 |
+| Column                  | Type | Rules                                                                                                                                                                                                                            |
+| ----------------------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                    | ULID | PK                                                                                                                                                                                                                               |
+| `location_id`           | TEXT | FK `locations`, NN. Trigger: `can_produce = 1`.                                                                                                                                                                                  |
+| `doc_no`                | TEXT | NN, `UNIQUE`                                                                                                                                                                                                                     |
+| `batch_date`            | DATE | NN                                                                                                                                                                                                                               |
+| `product_id`            | TEXT | NN; FK `products` (`item_id`)                                                                                                                                                                                                    |
+| `recipe_id`             | TEXT | FK `recipes`, NN. Trigger: recipe's product = batch product.                                                                                                                                                                     |
+| `scale_milli`           | INT  | NN, `CHECK > 0` — multiples of the standard batch (1000 = one batch, 2500 = 2.5 batches)                                                                                                                                         |
+| `planned_output_milli`  | INT  | NN, `>= 0` = `recipe.batch_output_milli × scale`                                                                                                                                                                                 |
+| `good_` +Q              |      | `good_entered_qty_milli`, `good_entered_unit_id`, `good_factor_num`, `good_factor_den`, `good_base_qty_milli` (here `>= 0`: a batch may yield zero)                                                                              |
+| `good_entered_unit_id`  | TEXT | FK `units`, NN. From the `+Q` shorthand (the unit the user typed; the factor columns snapshot its conversion). Catalogue row: `units` -> `production_batches`, required.                                                         |
+| `rejected_output_milli` | INT  | NN, default 0, `>= 0`. Rejected finished pieces. **Not added to stock.**                                                                                                                                                         |
+| `notes`                 | TEXT |                                                                                                                                                                                                                                  |
+| +IDEM, +P, +S           |      | Status `unsealed \| posted \| void`                                                                                                                                                                                              |
+| `replaces_id`           | TEXT | FK `production_batches` (self-reference), NULL. From the `+V`/`+S` shorthand: the earlier document this one replaces, if it is a correction. Catalogue (section 12) row: `production_batches` -> `production_batches`, optional. |
 
 Indexes: `(location_id, batch_date)`, `(product_id, batch_date)`, `(recipe_id)`.
 
@@ -784,7 +791,7 @@ snapshot the Worker computes).
 | `sale_date`                                                         | DATE      | NN                                                                                                                                                                                                                                                                                                  |
 | `subtotal_paisa`                                                    | INT       | NN, `>= 0`                                                                                                                                                                                                                                                                                          |
 | `discount_paisa`                                                    | INT       | NN, default 0, `>= 0`. **Always equals the sum of the line discounts** (v1 has line-level discounts only; no header discount).                                                                                                                                                                      |
-| `total_paisa`                                                       | INT       | NN, `CHECK (total_paisa >= 0 AND total_paisa = subtotal_paisa - discount_paisa)` (so a discount can never exceed the subtotal)                                                                                                                                                                      |
+| `total_paisa`                                                       | INT       | NN, `CHECK (total_paisa >= 0 AND total_paisa = subtotal_paisa - discount_paisa)` (so a discount cannot exceed the subtotal, as a table `CHECK`; D1 unverified)                                                                                                                                      |
 | `paid_paisa`                                                        | INT       | NN, default 0. Trigger-maintained from active allocations.                                                                                                                                                                                                                                          |
 | `credited_paisa`                                                    | INT       | NN, default 0. Trigger-maintained: recomputed as a sum when a sale return is sealed or voided.                                                                                                                                                                                                      |
 | `credit_override_reason`                                            | TEXT      | Set only for a credit sale accepted while `credit_limit_mode = 'warn'` would have been exceeded. `CHECK (credit_override_reason IS NULL OR length(trim(credit_override_reason)) >= 5)`.                                                                                                             |
@@ -792,6 +799,7 @@ snapshot the Worker computes).
 | `receipt_method`, `receipt_cash_account_id`, `receipt_reference_no` | TEXT      | Required when `receipt_paisa > 0`, otherwise NULL; copied into the payment by the seal (composite FK `(receipt_cash_account_id, location_id)`). **Tested in prototype #3 (RC1-RC28b): carried to the payment, allocation and cash row; refused when inconsistent.**                                 |
 | `notes`                                                             | TEXT      |                                                                                                                                                                                                                                                                                                     |
 | +IDEM, +P, +S                                                       |           | Status is `unsealed \| posted \| void` (see "Sealed posting" in §1).                                                                                                                                                                                                                                |
+| `replaces_id`                                                       | TEXT      | FK `sales` (self-reference), NULL. From the `+V`/`+S` shorthand: the earlier document this one replaces, if it is a correction. Catalogue (section 12) row: `sales` -> `sales`, optional.                                                                                                           |
 
 Constraints: `CHECK (paid_paisa >= 0 AND credited_paisa >= 0 AND paid_paisa + credited_paisa <= total_paisa)`;
 `CHECK (sale_type = 'sale' OR (customer_id IS NOT NULL AND discount_paisa = 0 AND receipt_paisa = 0))` (an opening-balance sale needs a customer, has no discount and takes no receipt).
@@ -810,6 +818,36 @@ text said `subtotal = discount = 0`, which contradicted that `CHECK`).
 Void: allowed from `posted` only while the sale has **no active allocation** (`void_blocked_active_allocations`;
 for walk-in sales the cascade below) and **no posted return** (`void_blocked_active_returns`); the `AFTER` trigger
 writes the reversal movements. An `unsealed` sale can be voided without any effect (abandon): it has no payment or allocation to reverse (US5).
+**What `receipt_paisa` means, and where the current position lives (W-1).** `receipt_paisa` is the receipt
+**declared when the sale was posted**. It is immutable and is **not** the current net paid amount: if the receipt
+payment is later voided, or its allocation reversed, the header still shows the original declaration. The
+authoritative current position is derived elsewhere: the invoice's outstanding is `total_paisa - paid_paisa -
+credited_paisa` (the two counters are trigger-maintained and equal to the sum of the sale's **active** allocations
+and of its posted returns' credit to invoice, class C queries 5 and 6); the payment's own state is
+`customer_payments.status` and `unallocated_paisa`; the cash position is the sum of that payment's
+`cash_transactions` rows (original plus reversal). A report that sums `receipt_paisa` as "cash taken" would be
+wrong after a void; use the payment and cash rows. SQLite evidence: after RC26 (allocation reversed, payment
+voided) the header keeps its declared receipt while the counters and cash rows move (RC26b), and all 22
+reconciliation queries stay 0. Not tested on D1.
+
+**`receipt_payment_id` is unique but is deliberately not a declared foreign key (E-3).**
+
+- _Design._ It is `UNIQUE`, and NULL exactly when `receipt_paisa = 0` (the `CHECK` above). It names the id the seal
+  will give the payment. It is not declared as a foreign key to `customer_payments (id)`, so it is not one of the 104
+  catalogue rows and is not drawn in the ER diagrams. No foreign key has been invented.
+- _Reason._ The header is inserted **before** the payment exists (the seal creates the payment), so an immediately
+  checked foreign key would fail on the header insert. A deferred foreign key might remove that problem, but
+  deferred-key behaviour inside a D1 batch has not been validated (checklist D-5), so the design does not rely on it.
+- _Implications._ Before the seal the id points at nothing. After the seal the link from a non-walk-in sale to its
+  receipt payment exists **only** through this column (walk-in payments also carry `walk_in_sale_id`). The database
+  does not itself stop a posted sale from naming a payment that is later missing.
+- _Safeguards in the design._ `UNIQUE` (no two sales share a payment id); the pairing `CHECK`; the header is frozen
+  once inserted (RC19); the seal trigger creates the payment with exactly the declared id and fields, and a failed
+  payment insert aborts the seal statement and the whole batch (RC1b, RC20b, RC16, RC17); reconciliation query 15
+  (payments differing from their header) and query 16 (posted sales whose declared payment is missing) detect drift.
+- _Not covered._ Whether a direct `DELETE` of a posted payment is refused was **not tested** (SL20b tests only sale
+  lines); no workflow deletes payments. Foreign-key behaviour on D1 is unverified (D-5).
+
 Indexes: `(location_id, sale_date)`, `(customer_id, sale_date)`, partial `(customer_id) WHERE status = 'posted' AND paid_paisa + credited_paisa < total_paisa` (open invoices), `(sale_date)`.
 
 ### 8.2 `sale_items`
@@ -822,6 +860,7 @@ Indexes: `(location_id, sale_date)`, `(customer_id, sale_date)`, partial `(custo
 | `item_id`                 | TEXT | NN; FK `products` (`item_id`)                                                                                                                                                                                       |
 | `item_name`               | TEXT | NN — name at the time of sale                                                                                                                                                                                       |
 | +Q (no prefix)            |      | `entered_qty_milli`, `entered_unit_id`, `factor_num`, `factor_den`, `base_qty_milli`                                                                                                                                |
+| `entered_unit_id`         | TEXT | FK `units`, NN. From the `+Q` shorthand (the unit the user typed; the factor columns snapshot its conversion). Catalogue row: `units` -> `sale_items`, required.                                                    |
 | `unit_price_paisa`        | INT  | NN, `>= 0`, per entered unit                                                                                                                                                                                        |
 | `line_discount_paisa`     | INT  | NN, default 0, `>= 0`                                                                                                                                                                                               |
 | `line_total_paisa`        | INT  | NN. `CHECK (line_total_paisa >= 0 AND line_total_paisa + line_discount_paisa = (entered_qty_milli * unit_price_paisa + 500) / 1000)` (the added `>= 0` stops a discount larger than the gross amount, finding F-32) |
@@ -857,14 +896,15 @@ location's invoices it settles.
 | `reference_no`      | TEXT | cheque / transfer number                                                                                                                                                                                                                                   |
 | `notes`             | TEXT |                                                                                                                                                                                                                                                            |
 | +IDEM, +P, +V       |      |                                                                                                                                                                                                                                                            |
+| `replaces_id`       | TEXT | FK `customer_payments` (self-reference), NULL. From the `+V`/`+S` shorthand: the earlier document this one replaces, if it is a correction. Catalogue (section 12) row: `customer_payments` -> `customer_payments`, optional.                              |
 
 Partial unique `(sale_return_id) WHERE sale_return_id IS NOT NULL AND status = 'posted'`: one return-credit
 payment per return. Triggers (all inside the batch, see [workflows.md §1](workflows.md#1-atomic-posting-pattern-d1)):
 
 - **Auto cash row.** An insert with `method <> 'return_credit'` creates its `cash_transactions` row in
   the same statement chain (id = the payment id, `txn_type = 'customer_receipt'`, amount = `+amount_paisa`,
-  same `cash_account_id` and `location_id`). The cash row therefore cannot be missing, wrong in size,
-  in the wrong account or at the wrong location. A `return_credit` payment never creates a cash row.
+  same `cash_account_id` and `location_id`). The design is that the cash row cannot be missing, wrong in size,
+  in the wrong account or at the wrong location (SQLite-tested, D1 unverified). A `return_credit` payment never creates a cash row.
 - **Walk-in (class A).** A `BEFORE INSERT` trigger on `customer_payments` for `customer_id IS NULL`
   requires: `method <> 'return_credit'`; `walk_in_sale_id` names a walk-in sale (`customer_id IS NULL`) that
   is **`posted`** at the **same location** whose `total_paisa` equals `amount_paisa`. An
@@ -924,22 +964,23 @@ amount from both counters. **Invoice outstanding** is always derived: `total - p
 
 ### 8.5 `sale_returns`
 
-| Column                    | Type | Rules                                                                                                     |
-| ------------------------- | ---- | --------------------------------------------------------------------------------------------------------- |
-| `id`                      | ULID | PK                                                                                                        |
-| `location_id`             | TEXT | FK `locations`, NN — where the goods came back (may differ from the selling location)                     |
-| `doc_no`                  | TEXT | NN, `UNIQUE`                                                                                              |
-| `sale_id`                 | TEXT | FK `sales`, NN — the original invoice                                                                     |
-| `customer_id`             | TEXT | FK `customers`. Copied from the sale (trigger checks equality).                                           |
-| `return_date`             | DATE | NN                                                                                                        |
-| `total_credit_paisa`      | INT  | NN, `CHECK > 0`                                                                                           |
-| `credit_to_invoice_paisa` | INT  | NN, default 0, `>= 0` — reduces that invoice's outstanding                                                |
-| `refund_cash_paisa`       | INT  | NN, default 0, `>= 0` — cash handed back                                                                  |
-| `credit_on_account_paisa` | INT  | NN, default 0, `>= 0` — becomes a `return_credit` row in `customer_payments`                              |
-| `refund_cash_account_id`  | TEXT | composite FK with `location_id`. `CHECK ((refund_cash_paisa > 0) = (refund_cash_account_id IS NOT NULL))` |
-| `reason`                  | TEXT | NN, `length(trim(reason)) >= 5`                                                                           |
-| `notes`                   | TEXT |                                                                                                           |
-| +IDEM, +P, +V             |      |                                                                                                           |
+| Column                    | Type | Rules                                                                                                                                                                                                          |
+| ------------------------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                      | ULID | PK                                                                                                                                                                                                             |
+| `location_id`             | TEXT | FK `locations`, NN — where the goods came back (may differ from the selling location)                                                                                                                          |
+| `doc_no`                  | TEXT | NN, `UNIQUE`                                                                                                                                                                                                   |
+| `sale_id`                 | TEXT | FK `sales`, NN — the original invoice                                                                                                                                                                          |
+| `customer_id`             | TEXT | FK `customers`. Copied from the sale (trigger checks equality).                                                                                                                                                |
+| `return_date`             | DATE | NN                                                                                                                                                                                                             |
+| `total_credit_paisa`      | INT  | NN, `CHECK > 0`                                                                                                                                                                                                |
+| `credit_to_invoice_paisa` | INT  | NN, default 0, `>= 0` — reduces that invoice's outstanding                                                                                                                                                     |
+| `refund_cash_paisa`       | INT  | NN, default 0, `>= 0` — cash handed back                                                                                                                                                                       |
+| `credit_on_account_paisa` | INT  | NN, default 0, `>= 0` — becomes a `return_credit` row in `customer_payments`                                                                                                                                   |
+| `refund_cash_account_id`  | TEXT | composite FK with `location_id`. `CHECK ((refund_cash_paisa > 0) = (refund_cash_account_id IS NOT NULL))`                                                                                                      |
+| `reason`                  | TEXT | NN, `length(trim(reason)) >= 5`                                                                                                                                                                                |
+| `notes`                   | TEXT |                                                                                                                                                                                                                |
+| +IDEM, +P, +V             |      |                                                                                                                                                                                                                |
+| `replaces_id`             | TEXT | FK `sale_returns` (self-reference), NULL. From the `+V`/`+S` shorthand: the earlier document this one replaces, if it is a correction. Catalogue (section 12) row: `sale_returns` -> `sale_returns`, optional. |
 
 `CHECK (total_credit_paisa = credit_to_invoice_paisa + refund_cash_paisa + credit_on_account_paisa)`;
 `CHECK (customer_id IS NOT NULL OR (credit_on_account_paisa = 0 AND credit_to_invoice_paisa = 0))` (a walk-in invoice is already fully paid, so a walk-in return can only be a cash refund).
@@ -963,16 +1004,17 @@ Q-45). Purchase returns remain **deferred from v1**.
 
 ### 8.6 `sale_return_items`
 
-| Column              | Type | Rules                                                                                                                                                     |
-| ------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                | ULID | PK                                                                                                                                                        |
-| `sale_return_id`    | TEXT | FK, NN                                                                                                                                                    |
-| `sale_item_id`      | TEXT | FK `sale_items`, NN (trigger: belongs to the return's sale)                                                                                               |
-| `item_id`           | TEXT | NN, FK `products` (`item_id`) (trigger: equals the sale item's item)                                                                                      |
-| +Q (no prefix)      |      | returned quantity                                                                                                                                         |
-| `line_credit_paisa` | INT  | NN, `>= 0`. Capped through `sale_items.returned_credit_paisa <= line_total_paisa`, so a return can never credit more than the customer paid for the line. |
-| `disposition`       | TEXT | NN, `CHECK IN ('restock','damaged_writeoff')` — only `restock` returns goods to stock                                                                     |
-| +P                  |      |                                                                                                                                                           |
+| Column              | Type | Rules                                                                                                                                                                                               |
+| ------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                | ULID | PK                                                                                                                                                                                                  |
+| `sale_return_id`    | TEXT | FK, NN                                                                                                                                                                                              |
+| `sale_item_id`      | TEXT | FK `sale_items`, NN (trigger: belongs to the return's sale)                                                                                                                                         |
+| `item_id`           | TEXT | NN, FK `products` (`item_id`) (trigger: equals the sale item's item)                                                                                                                                |
+| +Q (no prefix)      |      | returned quantity                                                                                                                                                                                   |
+| `entered_unit_id`   | TEXT | FK `units`, NN. From the `+Q` shorthand (the unit the user typed; the factor columns snapshot its conversion). Catalogue row: `units` -> `sale_return_items`, required.                             |
+| `line_credit_paisa` | INT  | NN, `>= 0`. Capped through `sale_items.returned_credit_paisa <= line_total_paisa`, so a return is designed never to credit more than the customer paid for the line (SQLite-tested, D1 unverified). |
+| `disposition`       | TEXT | NN, `CHECK IN ('restock','damaged_writeoff')` — only `restock` returns goods to stock                                                                                                               |
+| +P                  |      |                                                                                                                                                                                                     |
 
 `UNIQUE (sale_return_id, sale_item_id)`. `line_credit_paisa` follows rule **R3 (cumulative difference)** of
 [rounding-vectors.md](rounding-vectors.md): with `sold = base_qty_milli`, `credit(r) = (2 * line_total_paisa * r +
@@ -991,16 +1033,17 @@ A return reverses a `posted` sale only (trigger).
 
 Opening stock, counts, write-offs. Admin-only by default (`stock.adjust`).
 
-| Column            | Type | Rules                                                                                 |
-| ----------------- | ---- | ------------------------------------------------------------------------------------- |
-| `id`              | ULID | PK                                                                                    |
-| `location_id`     | TEXT | FK `locations`, NN. Trigger: `can_hold_stock = 1`.                                    |
-| `doc_no`          | TEXT | NN, `UNIQUE`                                                                          |
-| `adjustment_type` | TEXT | NN, `CHECK IN ('opening_balance','count_correction','damage','loss','found','other')` |
-| `adjustment_date` | DATE | NN                                                                                    |
-| `reason`          | TEXT | NN, `length(trim(reason)) >= 5`                                                       |
-| `notes`           | TEXT |                                                                                       |
-| +IDEM, +P, +S     |      | Status `unsealed \| posted \| void`                                                   |
+| Column            | Type | Rules                                                                                                                                                                                                                         |
+| ----------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`              | ULID | PK                                                                                                                                                                                                                            |
+| `location_id`     | TEXT | FK `locations`, NN. Trigger: `can_hold_stock = 1`.                                                                                                                                                                            |
+| `doc_no`          | TEXT | NN, `UNIQUE`                                                                                                                                                                                                                  |
+| `adjustment_type` | TEXT | NN, `CHECK IN ('opening_balance','count_correction','damage','loss','found','other')`                                                                                                                                         |
+| `adjustment_date` | DATE | NN                                                                                                                                                                                                                            |
+| `reason`          | TEXT | NN, `length(trim(reason)) >= 5`                                                                                                                                                                                               |
+| `notes`           | TEXT |                                                                                                                                                                                                                               |
+| +IDEM, +P, +S     |      | Status `unsealed \| posted \| void`                                                                                                                                                                                           |
+| `replaces_id`     | TEXT | FK `stock_adjustments` (self-reference), NULL. From the `+V`/`+S` shorthand: the earlier document this one replaces, if it is a correction. Catalogue (section 12) row: `stock_adjustments` -> `stock_adjustments`, optional. |
 
 Unique partial index: one `opening_balance` adjustment per location (`WHERE adjustment_type = 'opening_balance' AND status = 'posted'`).
 
@@ -1024,8 +1067,8 @@ Unique `(stock_adjustment_id, line_no)`. Lines are insertable only while the adj
 `AFTER` seal trigger creates one movement per line: type `opening_balance` for an opening-balance adjustment,
 otherwise `adjustment_in` (delta > 0) or `adjustment_out` (delta < 0). **There is no bare `opening_balance`
 movement in v1**: the movement trigger accepts that type only from an adjustment line of an `opening_balance`
-adjustment that is `posted`. So opening stock, count corrections and return restocks are all guaranteed to exist
-for every posted document, and cannot exist for an unposted one. Void writes reversal movements (stock `CHECK`
+adjustment that is `posted`. So opening stock, count corrections and return restocks are all designed to exist
+for every posted document, and not to exist for an unposted one (SQLite-tested, D1 unverified). Void writes reversal movements (stock `CHECK`
 applies).
 
 ### 9.3 `stock_transfers`
@@ -1078,19 +1121,20 @@ received|cancelled` (`bad_state` otherwise), refuses `dispatched` unless there i
 
 ### 9.4 `stock_transfer_items`
 
-| Column                                        | Type | Rules                                                                                              |
-| --------------------------------------------- | ---- | -------------------------------------------------------------------------------------------------- |
-| `id`                                          | ULID | PK                                                                                                 |
-| `stock_transfer_id`                           | TEXT | FK, NN                                                                                             |
-| `item_id`                                     | TEXT | FK `items`, NN. `UNIQUE (stock_transfer_id, item_id)`                                              |
-| `requested_qty_milli`                         | INT  | NN, `CHECK > 0` (base unit)                                                                        |
-| `dispatched_qty_milli`                        | INT  | set at dispatch, `CHECK > 0`. Defaults to the requested quantity but the dispatcher may change it. |
-| `entered_unit_id`, `factor_num`, `factor_den` |      | unit snapshot for display of the dispatched quantity                                               |
-| `received_qty_milli`                          | INT  | good quantity accepted at the destination (`>= 0`), set at receipt                                 |
-| `damaged_qty_milli`                           | INT  | arrived damaged (`>= 0`)                                                                           |
-| `short_qty_milli`                             | INT  | not received (`>= 0`)                                                                              |
-| `discrepancy_note`                            | TEXT | required when damaged or short is non-zero                                                         |
-| created_at, created_by                        |      | NN                                                                                                 |
+| Column                     | Type | Rules                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                       | ULID | PK                                                                                                                                                                                                                                                                                                                                                        |
+| `stock_transfer_id`        | TEXT | FK, NN                                                                                                                                                                                                                                                                                                                                                    |
+| `item_id`                  | TEXT | FK `items`, NN. `UNIQUE (stock_transfer_id, item_id)`                                                                                                                                                                                                                                                                                                     |
+| `requested_qty_milli`      | INT  | NN, `CHECK > 0` (base unit)                                                                                                                                                                                                                                                                                                                               |
+| `dispatched_qty_milli`     | INT  | set at dispatch, `CHECK > 0`. Defaults to the requested quantity but the dispatcher may change it.                                                                                                                                                                                                                                                        |
+| `entered_unit_id`          | TEXT | **FK `units`.** Unit snapshot for display of the dispatched quantity. The catalogue (section 12) lists this relationship as required. These snapshot columns are filled at dispatch, and this document does not say whether the column is nullable before dispatch: **open point**, to be fixed when the migration is written (do not assume either way). |
+| `factor_num`, `factor_den` | INT  | unit-conversion snapshot used with `entered_unit_id`                                                                                                                                                                                                                                                                                                      |
+| `received_qty_milli`       | INT  | good quantity accepted at the destination (`>= 0`), set at receipt                                                                                                                                                                                                                                                                                        |
+| `damaged_qty_milli`        | INT  | arrived damaged (`>= 0`)                                                                                                                                                                                                                                                                                                                                  |
+| `short_qty_milli`          | INT  | not received (`>= 0`)                                                                                                                                                                                                                                                                                                                                     |
+| `discrepancy_note`         | TEXT | required when damaged or short is non-zero                                                                                                                                                                                                                                                                                                                |
+| created_at, created_by     |      | NN                                                                                                                                                                                                                                                                                                                                                        |
 
 `CHECK (received_qty_milli IS NULL OR received_qty_milli + damaged_qty_milli + short_qty_milli = dispatched_qty_milli)`:
 **every dispatched unit is accounted for as received, damaged or short.**
@@ -1111,19 +1155,20 @@ received|cancelled` (`bad_state` otherwise), refuses `dispatched` unless there i
 
 ### 10.2 `expenses`
 
-| Column            | Type | Rules                                             |
-| ----------------- | ---- | ------------------------------------------------- |
-| `id`              | ULID | PK                                                |
-| `location_id`     | TEXT | FK `locations`, NN                                |
-| `doc_no`          | TEXT | NN, `UNIQUE`                                      |
-| `category_id`     | TEXT | FK `expense_categories`, NN                       |
-| `expense_date`    | DATE | NN                                                |
-| `amount_paisa`    | INT  | NN, `CHECK > 0`                                   |
-| `cash_account_id` | TEXT | NN; composite FK `(cash_account_id, location_id)` |
-| `payee`           | TEXT |                                                   |
-| `description`     | TEXT | NN                                                |
-| `receipt_ref`     | TEXT |                                                   |
-| +IDEM, +P, +V     |      |                                                   |
+| Column            | Type | Rules                                                                                                                                                                                              |
+| ----------------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`              | ULID | PK                                                                                                                                                                                                 |
+| `location_id`     | TEXT | FK `locations`, NN                                                                                                                                                                                 |
+| `doc_no`          | TEXT | NN, `UNIQUE`                                                                                                                                                                                       |
+| `category_id`     | TEXT | FK `expense_categories`, NN                                                                                                                                                                        |
+| `expense_date`    | DATE | NN                                                                                                                                                                                                 |
+| `amount_paisa`    | INT  | NN, `CHECK > 0`                                                                                                                                                                                    |
+| `cash_account_id` | TEXT | NN; composite FK `(cash_account_id, location_id)`                                                                                                                                                  |
+| `payee`           | TEXT |                                                                                                                                                                                                    |
+| `description`     | TEXT | NN                                                                                                                                                                                                 |
+| `receipt_ref`     | TEXT |                                                                                                                                                                                                    |
+| +IDEM, +P, +V     |      |                                                                                                                                                                                                    |
+| `replaces_id`     | TEXT | FK `expenses` (self-reference), NULL. From the `+V`/`+S` shorthand: the earlier document this one replaces, if it is a correction. Catalogue (section 12) row: `expenses` -> `expenses`, optional. |
 
 Indexes: `(location_id, expense_date)`, `(category_id, expense_date)`.
 **Triggers (class A, prototype #3 X1-X8):** `AFTER INSERT` creates the `cash_transactions` row (id = expense id,
@@ -1140,21 +1185,21 @@ otherwise) and the `AFTER` trigger writes the exact negative reversal row. A cas
 
 Append-only. **The only record of how stock changed.** Quantities are signed, in the item's base unit.
 
-| Column                 | Type | Rules                                                                                                                                                                                                                              |
-| ---------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `seq`                  | INT  | **PK, `INTEGER PRIMARY KEY AUTOINCREMENT`.** The explicit insertion order that defines "latest movement" (§11.2). Never reused, never changed.                                                                                     |
-| `id`                   | ULID | NN, `UNIQUE`. The public identifier used by every foreign key.                                                                                                                                                                     |
-| `location_id`          | TEXT | FK `locations`, NN                                                                                                                                                                                                                 |
-| `item_id`              | TEXT | FK `items`, NN                                                                                                                                                                                                                     |
-| `bucket`               | TEXT | NN, `CHECK IN ('on_hand','in_transit')`. `in_transit` rows belong to the **destination** location.                                                                                                                                 |
-| `movement_type`        | TEXT | NN, see below                                                                                                                                                                                                                      |
-| `quantity_milli`       | INT  | NN, `CHECK <> 0`, signed                                                                                                                                                                                                           |
-| `movement_date`        | DATE | NN                                                                                                                                                                                                                                 |
-| `unit_cost_paisa`      | INT  | reserved, nullable, `>= 0` — cost per base unit, for a future costing phase                                                                                                                                                        |
-| source columns (7)     | TEXT | `sale_item_id`, `sale_return_item_id`, `purchase_item_id`, `production_batch_id`, `production_material_usage_id`, `stock_transfer_item_id`, `stock_adjustment_item_id` — each a nullable FK. `CHECK`: **exactly one** is non-null. |
-| `reverses_movement_id` | TEXT | FK self, `UNIQUE`. Set only on reversal rows; a movement can be reversed at most once.                                                                                                                                             |
-| `note`                 | TEXT |                                                                                                                                                                                                                                    |
-| +P                     |      |                                                                                                                                                                                                                                    |
+| Column                 | Type | Rules                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `seq`                  | INT  | **PK, `INTEGER PRIMARY KEY AUTOINCREMENT`.** The explicit insertion order that defines "latest movement" (§11.2). Never reused, never changed.                                                                                                                                                                                                                                                                                                                                                                |
+| `id`                   | ULID | NN, `UNIQUE`. The public identifier used by every foreign key.                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `location_id`          | TEXT | FK `locations`, NN                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `item_id`              | TEXT | FK `items`, NN                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `bucket`               | TEXT | NN, `CHECK IN ('on_hand','in_transit')`. `in_transit` rows belong to the **destination** location.                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `movement_type`        | TEXT | NN, see below                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `quantity_milli`       | INT  | NN, `CHECK <> 0`, signed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `movement_date`        | DATE | NN                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `unit_cost_paisa`      | INT  | reserved, nullable, `>= 0` — cost per base unit, for a future costing phase                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| source columns (7)     | TEXT | Seven nullable foreign keys, one per source table: `sale_item_id` -> `sale_items`, `sale_return_item_id` -> `sale_return_items`, `purchase_item_id` -> `purchase_items`, `production_batch_id` -> `production_batches`, `production_material_usage_id` -> `production_material_usage`, `stock_transfer_item_id` -> `stock_transfer_items`, `stock_adjustment_item_id` -> `stock_adjustment_items`. `CHECK`: **exactly one** is non-null. Each is a catalogue row (section 12), optional on the movement side. |
+| `reverses_movement_id` | TEXT | FK self, `UNIQUE`. Set only on reversal rows; a movement can be reversed at most once.                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `note`                 | TEXT |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| +P                     |      |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 Movement types (full rules in [workflows.md](workflows.md#2-inventory-movement-rules)):
 `opening_balance`, `purchase_receipt`, `production_consume`, `production_wastage`, `production_output`,

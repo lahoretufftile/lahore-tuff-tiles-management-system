@@ -7,21 +7,31 @@
 This folder is the proposed relational design for Lahore Tuff Tiles, targeting **Cloudflare D1
 (SQLite)**. It replaces the early draft in [`../database-draft.md`](../database-draft.md) once approved.
 
+> **Evidence status (read this before any claim below).**
+>
+> - All prototype results in this folder are **SQLite evidence only** (Python `sqlite3`, SQLite 3.53.1, reduced schemas, a D1-style batch emulated with `BEGIN IMMEDIATE ... COMMIT`). **Nothing has run on Cloudflare D1.**
+> - The **complete 45-table design has not been run as one actual schema**, on D1 or on SQLite. The prototypes model only the columns each rule needs.
+> - Checklist items **D-1 to D-14 and R-1 in [d1-validation-checklist.md](d1-validation-checklist.md) are all unverified** ("not run"). No SQLite result marks any of them complete.
+> - **SQLite concurrency experiments (a file lock, two Python writers) do not establish Cloudflare D1 concurrency behaviour.**
+> - Wherever a document says a rule "cannot", "never" or "is impossible" to break, read it as "the design enforces it, as demonstrated in SQLite prototypes; D1 validation pending".
+> - **D1 compatibility remains a mandatory validation gate before any migration is written.**
+
 ## Reading order
 
-| #   | Document                                                   | Deliverables covered (from the Phase 1 brief)                         |
-| --- | ---------------------------------------------------------- | --------------------------------------------------------------------- |
-| 1   | This file                                                  | Summary, principles, key decisions                                    |
-| 2   | [owner-questions.md](owner-questions.md)                   | 15 — decisions only the owner can make                                |
-| 3   | [tables.md](tables.md)                                     | 1, 2, 3, 5 — inventory, columns, keys, indexes                        |
-| 4   | [er-diagram.md](er-diagram.md)                             | 4 — relationships and cardinality (Mermaid)                           |
-| 5   | [workflows.md](workflows.md)                               | 6, 7, 8, 9, 10 — movement, production, sales, payments, transfers     |
-| 6   | [access-and-audit.md](access-and-audit.md)                 | 11, 12 — permissions enforcement, audit, reversal                     |
-| 7   | [migration-plan-and-risks.md](migration-plan-and-risks.md) | 13, 14 — migration order, integrity/security risks                    |
-| 8   | [atomicity-demonstration.md](atomicity-demonstration.md)   | Evidence that failures roll the whole batch back (prototype)          |
-| 9   | [integrity-audit.md](integrity-audit.md)                   | Financial and inventory integrity audit, ER verification, corrections |
-| 10  | [rounding-vectors.md](rounding-vectors.md)                 | Rounding rules, test vectors and their results                        |
-| 11  | [d1-validation-checklist.md](d1-validation-checklist.md)   | What must be tested on Cloudflare D1 before any compatibility claim   |
+| #   | Document                                                   | Deliverables covered (from the Phase 1 brief)                                                              |
+| --- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| 1   | This file                                                  | Summary, principles, key decisions                                                                         |
+| 2   | [owner-questions.md](owner-questions.md)                   | 15 — decisions only the owner can make                                                                     |
+| 3   | [tables.md](tables.md)                                     | 1, 2, 3, 5 — inventory, columns, keys, indexes                                                             |
+| 4   | [er-diagram.md](er-diagram.md)                             | 4 — relationships and cardinality (Mermaid)                                                                |
+| 5   | [workflows.md](workflows.md)                               | 6, 7, 8, 9, 10 — movement, production, sales, payments, transfers                                          |
+| 6   | [access-and-audit.md](access-and-audit.md)                 | 11, 12 — permissions enforcement, audit, reversal                                                          |
+| 7   | [migration-plan-and-risks.md](migration-plan-and-risks.md) | 13, 14 — migration order, integrity/security risks                                                         |
+| 8   | [atomicity-demonstration.md](atomicity-demonstration.md)   | Evidence that failures roll the whole batch back (prototype)                                               |
+| 9   | [integrity-audit.md](integrity-audit.md)                   | Financial and inventory integrity audit, ER verification, corrections                                      |
+| 10  | [rounding-vectors.md](rounding-vectors.md)                 | Rounding rules, test vectors and their results                                                             |
+| 11  | [d1-validation-checklist.md](d1-validation-checklist.md)   | What must be tested on Cloudflare D1 before any compatibility claim                                        |
+| 12  | [test-registry.md](test-registry.md)                       | All 240 asserting prototype results, grouped, and the 22 reconciliation queries with results (SQLite only) |
 
 ## Business structure (locations are DATA)
 
@@ -90,9 +100,9 @@ Inventory documents (4), Expenses (2), Ledgers (3).
 | D-10 | A walk-in sale is a sale with `customer_id = NULL` and must be paid in full at posting                                                                 | Confirmed rule; no fake customer records                                                                                                                  |
 | D-11 | Opening balances are ordinary documents (`opening_balance` types), not special-case data                                                               | Audited, reversible, reportable                                                                                                                           |
 | D-12 | A nullable `unit_cost_paisa` is reserved on stock movements                                                                                            | Costing can be added later without rebuilding the ledger (SQLite `ALTER` is limited)                                                                      |
-| D-13 | Every trigger-maintained counter is validated against the sum of its source rows (`counter_forged`)                                                    | Counters cannot be forged independently of allocation and return rows                                                                                     |
-| D-14 | Stock can never be negative in v1; there is no `allow_negative_stock` setting                                                                          | A setting cannot override a table `CHECK`; Q-40 if the owner wants otherwise                                                                              |
-| D-15 | Ledger rows are created by triggers from their source rows (at seal for documents, at status change for transfers)                                     | A missing or different movement is structurally impossible; class A                                                                                       |
+| D-13 | Every trigger-maintained counter is validated against the sum of its source rows (`counter_forged`)                                                    | Counters are designed not to be forgeable independently of allocation and return rows (SQLite-tested, D1 unverified)                                      |
+| D-14 | Stock is refused below zero in v1 (table `CHECK`; SQLite-tested, D1 unverified); there is no `allow_negative_stock` setting                            | A setting cannot override a table `CHECK`; Q-40 if the owner wants otherwise                                                                              |
+| D-15 | Ledger rows are created by triggers from their source rows (at seal for documents, at status change for transfers)                                     | A missing or different movement is refused by design (class A; SQLite-tested, D1 unverified)                                                              |
 | D-16 | **Sealed posting:** documents with lines are inserted `unsealed` (inert) and posted by one final `UPDATE`; the seal trigger checks every postcondition | Removes the dependence on the Worker including a guard; a forgotten seal posts and records nothing (the payment taken with a sale is created by the seal) |
 | D-17 | `stock_movements` has an explicit `seq INTEGER PRIMARY KEY AUTOINCREMENT`; "latest movement" = greatest `seq`                                          | Does not depend on implicit rowids                                                                                                                        |
 | D-18 | Money rounds half up per line; partial returns use a cumulative-difference rule; line quantity and price are bounded (owner Q-41)                      | Exactness in SQLite and JavaScript; see rounding-vectors.md                                                                                               |

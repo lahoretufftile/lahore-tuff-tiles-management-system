@@ -3,6 +3,8 @@
 **PROPOSAL — documentation only.** No test in this file has been run. No Cloudflare resource exists, and none
 was created for Phase 1.
 
+> **Status in this commit: D-1 to D-14 and R-1 are all unverified ("not run").** SQLite prototype results (240 asserting results, 6 concurrency experiments) are **not** D1 results and mark nothing here complete. SQLite concurrency does not establish D1 concurrency behaviour. The complete 45-table design has not been run as one schema anywhere. D1 compatibility is a mandatory gate before any migration is written.
+
 > **Compatibility rule.** Until every row below is marked **PASS** from a run against a **remote D1
 > database**, no document may say that this design "works on D1" or "is compatible with D1". Everything
 > described in [tables.md](tables.md) and [workflows.md](workflows.md) is verified, at most, against SQLite
