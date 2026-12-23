@@ -8,7 +8,7 @@
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Approved decision**         | The owner stated it explicitly (listed in Part 1, or a Part 2 row whose status is `accepted default` or `changed` **with an owner answer, date and message reference filled in**).           |
 | **Proposed default**          | What this design assumes until the owner answers. A proposal is **not** approved, however sensible, and the design must not be described as "approved" because a default exists.             |
-| **Status `open`**             | No owner answer recorded. **Every one of the 48 questions is `open` in this commit.**                                                                                                        |
+| **Status `open`**             | No owner answer recorded. **47 of the 48 questions are `open` in this commit; Q-1 has an owner answer recorded (status `changed`).**                                                         |
 | **Status `accepted default`** | The owner explicitly said to accept the proposed default for this question (a general "accept all defaults" must be recorded as such, row by row, with its date, only if the owner says it). |
 | **Status `changed`**          | The owner gave a different answer; the verbatim answer is recorded and the design documents are updated in a **separate** documentation commit.                                              |
 
@@ -19,7 +19,7 @@ Rules: (1) nothing is marked `accepted default` or `changed` by Claude on infere
 | Ref  | Decision                                                                                                                                            | Source                                                                                                                                                                         |
 | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | P0-1 | Phase 0 architecture (Option A: Cloudflare Pages / Workers / D1, monorepo with Vite, React, Tailwind, Hono, Vitest, TypeScript), merged             | owner approval and merge of PR #1                                                                                                                                              |
-| C-1  | Locations are data, not code; any number must be supported (the specific list is **not** confirmed: see Q-1)                                        | owner-questions.md "Already confirmed"                                                                                                                                         |
+| C-1  | Locations are data, not code; any number must be supported (the specific list is the owner's answer to Q-1, Part 2, section 2A)                     | owner-questions.md "Already confirmed"                                                                                                                                         |
 | C-2  | Admin sees all customer balances and transactions across locations                                                                                  | same                                                                                                                                                                           |
 | C-3  | Operators see a customer's total outstanding balance across locations, but invoice and transaction detail only for assigned locations               | same                                                                                                                                                                           |
 | C-4  | A customer may pay an invoice at another location; the invoice stays with the selling location, the payment is recorded where the money is received | same                                                                                                                                                                           |
@@ -29,7 +29,7 @@ Rules: (1) nothing is marked `accepted default` or `changed` by Claude on infere
 
 Nothing else in the Phase 1 design is an approved decision. In particular the whole of README "Key proposed decisions" and every default in Part 2 are **proposals**.
 
-## 3. Part 2 - Register of the 48 open questions (proposals, not decisions)
+## 3. Part 2 - Register of the 48 questions (47 open proposals; Q-1 answered by the owner)
 
 Order of work: **2A** Q-1 first; **2B** the 19 Schema-labelled questions (18 rows, because Q-15 and Q-40 are one decision, ND-1); **2C** the Logic-labelled questions; **2D** the Later-labelled questions. Priority labels are those of owner-questions.md and are not changed here.
 
@@ -39,11 +39,30 @@ Columns: **Status** is `open`, `accepted default` or `changed`. **Owner answer**
 
 Q-1 is labelled Logic, but it seeds the `locations` rows and drives the answers to Q-2, Q-3 and Q-4 and the bootstrap step. No table changes whichever candidate is chosen; locations are data (C-1).
 
-| Q   | Topic                              | Label | Proposed default (proposal)                                        | Affects (indicative)                                                                                           | Status | Owner answer |
-| --- | ---------------------------------- | ----- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- | ------ | ------------ |
-| Q-1 | Which locations exist at the start | Logic | Candidate A until confirmed. See the evidence table in the README. | seed `locations` rows and the one-time bootstrap; Q-2, Q-3, Q-4; document-number prefixes; permission defaults | open   | -            |
+| Q   | Topic                              | Label | Proposed default (proposal)                                             | Affects (indicative)                                                                                           | Status  | Owner answer                                                                                           |
+| --- | ---------------------------------- | ----- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------ |
+| Q-1 | Which locations exist at the start | Logic | Superseded by the owner's answer (the former proposal was Candidate A). | seed `locations` rows and the one-time bootstrap; Q-2, Q-3, Q-4; document-number prefixes; permission defaults | changed | Candidate B, confirmed by the owner on 2026-12-23 11:57 (Asia/Karachi), chat message. Full text below. |
 
 Question text (verbatim from owner-questions.md): **Which locations exist at the start?** Candidate A: one Factory and one Outlet/Shop (Phase 0, merged). Candidate B: Manufacturing Units 1-3 plus a Head Office, no outlet (Phase 1 kickoff message only). Please confirm one, with codes, names and addresses.
+
+**Q-1 owner answer (recorded verbatim, 2026-12-23 11:57 Asia/Karachi, owner chat message):**
+
+> Candidate B — three Manufacturing Units and one Head Office. Use these exact location names:
+>
+> 1. Manufacturing Unit 1: Jalebi Chowk
+> 2. Manufacturing Unit 2: Phatak
+> 3. Manufacturing Unit 3: Plant
+> 4. Head Office: Main Head Office
+>
+> Central management: Everything will be managed from Main Head Office.
+
+Owner requirements that came with the answer (recorded as stated): keep stock, production, cash and transaction records separately identifiable for each location; do not assume all physical operations happen at Head Office.
+
+What this entry does and does not do:
+
+- The names and spelling above are recorded exactly. No location codes, addresses or additional permissions are invented; **the owner did not give codes or addresses**, which the question asked for, so those remain unanswered and are not assumed.
+- Q-2, Q-3 and Q-4 and every other question stay `open` and unchanged. How "managed from Main Head Office" maps to permissions is Q-2 to Q-4 territory and is not decided here.
+- No table, diagram, README or owner-questions.md text is changed in this commit. Those still describe Candidate A as the default and will be aligned in a separate reviewed documentation commit (procedure, section 5, step 3). No SQL, code, resource or deployment is involved.
 
 ### 2B. Schema-labelled questions (19 questions in 18 rows)
 
@@ -120,11 +139,11 @@ Known gaps listed in owner-questions.md (cash refund of credit on account, suppl
 
 | Group                  | Questions | Rows                          | Status                                     |
 | ---------------------- | --------- | ----------------------------- | ------------------------------------------ |
-| 2A Q-1                 | 1         | 1                             | open                                       |
+| 2A Q-1                 | 1         | 1                             | changed (owner answer recorded)            |
 | 2B Schema              | 19        | 18 (Q-15 and Q-40 share ND-1) | open                                       |
 | 2C Logic (without Q-1) | 23        | 23                            | open                                       |
 | 2D Later               | 5         | 5                             | open                                       |
-| **Total**              | **48**    | **47**                        | **48 open, 0 accepted default, 0 changed** |
+| **Total**              | **48**    | **47**                        | **47 open, 0 accepted default, 1 changed** |
 
 ## 5. Recording an answer (procedure)
 
@@ -154,8 +173,8 @@ Known gaps listed in owner-questions.md (cash refund of credit on account, suppl
 
 ## 7. Unresolved owner decisions (concise list)
 
-- **All 48 questions are open.** Nothing has been accepted or changed.
-- **Answer first:** Q-1; then the 19 Schema-labelled questions (ND-1 = Q-15 + Q-40; Q-42 also feeds D-8): Q-6, Q-9, Q-10, Q-12, Q-13, Q-14, Q-15/Q-40, Q-16, Q-17, Q-19, Q-21, Q-23, Q-24, Q-25, Q-35, Q-38, Q-41, Q-42.
+- **47 questions are open.** Q-1 is answered by the owner (Candidate B, exact names recorded; codes and addresses not given). Nothing else has been accepted or changed.
+- **Answer first:** the 19 Schema-labelled questions (ND-1 = Q-15 + Q-40; Q-42 also feeds D-8): Q-6, Q-9, Q-10, Q-12, Q-13, Q-14, Q-15/Q-40, Q-16, Q-17, Q-19, Q-21, Q-23, Q-24, Q-25, Q-35, Q-38, Q-41, Q-42.
 - **New and unanswered:** Q-47 (delete or cancel a requested transfer) and Q-48 (snapshot factor versus current conversion).
 - **Owner to reconfirm:** X-1 (purchase returns and supplier credit limits deferred), whose message is outside the repository.
 - **Then:** the 23 Logic questions and the 5 Later questions.
