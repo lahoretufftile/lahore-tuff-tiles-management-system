@@ -9,24 +9,24 @@
 
 ## Already confirmed (recorded, no action needed)
 
-| #   | Confirmed rule                                                                                                                                           |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| C-1 | Locations are data, not code, and any number of them must be supported. (The **specific** list of locations is _not_ treated as confirmed: see Q-1.)     |
-| C-2 | Admin sees all customer balances and transactions across locations.                                                                                      |
-| C-3 | Operators see a customer's **total** outstanding balance across all locations, but invoice and transaction **detail** only for assigned locations.       |
-| C-4 | A customer may pay an invoice at a different location. The invoice stays with the selling location; the payment is recorded where the money is received. |
-| C-5 | Stock transfers use dispatch → in transit → receive, with shortages, damage and discrepancies recorded and a full audit trail.                           |
+| #   | Confirmed rule                                                                                                                                              |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| C-1 | Locations are data, not code, and any number of them must be supported. (The specific list of locations was confirmed by the owner on 2026-12-23: see Q-1.) |
+| C-2 | Admin sees all customer balances and transactions across locations.                                                                                         |
+| C-3 | Operators see a customer's **total** outstanding balance across all locations, but invoice and transaction **detail** only for assigned locations.          |
+| C-4 | A customer may pay an invoice at a different location. The invoice stays with the selling location; the payment is recorded where the money is received.    |
+| C-5 | Stock transfers use dispatch → in transit → receive, with shortages, damage and discrepancies recorded and a full audit trail.                              |
 
 These answer Phase 0 open questions 1, 2 and 3.
 
 ## A. Locations
 
-| #   | Question                                                                                                                                                                                                                                                        | Priority | Proposed default                                                                                                   |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------ |
-| Q-1 | **Which locations exist at the start?** Candidate A: one Factory and one Outlet/Shop (Phase 0, merged). Candidate B: Manufacturing Units 1-3 plus a Head Office, no outlet (Phase 1 kickoff message only). Please confirm one, with codes, names and addresses. | Logic    | Candidate A until confirmed. See the evidence table in the README.                                                 |
-| Q-2 | For each location (and for an office-type location if one exists): may it hold cash, pay expenses, receive customer payments, hold stock, sell, produce?                                                                                                        | Logic    | Factory: all yes. Outlet: cash, receive payments, stock, sell = yes; produce = no. Office: cash and payments only. |
-| Q-3 | If there is more than one factory: do they sell directly to customers, or only produce and transfer?                                                                                                                                                            | Logic    | Every factory can produce, hold stock and sell.                                                                    |
-| Q-4 | Document-number prefixes: one sequence per location (`A-INV-…`) or one company-wide sequence?                                                                                                                                                                   | Logic    | Per location, per document type.                                                                                   |
+| #   | Question                                                                                                                                                                                                                                                        | Priority | Proposed default                                                                                                                                                     |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q-1 | **Which locations exist at the start?** Candidate A: one Factory and one Outlet/Shop (Phase 0, merged). Candidate B: Manufacturing Units 1-3 plus a Head Office, no outlet (Phase 1 kickoff message only). Please confirm one, with codes, names and addresses. | Logic    | **Answered by the owner on 2026-12-23: Candidate B** (three Manufacturing Units and one Head Office; see owner-decisions.md 2A). The former default was Candidate A. |
+| Q-2 | For each location (and for an office-type location if one exists): may it hold cash, pay expenses, receive customer payments, hold stock, sell, produce?                                                                                                        | Logic    | Factory: all yes. Outlet: cash, receive payments, stock, sell = yes; produce = no. Office: cash and payments only.                                                   |
+| Q-3 | If there is more than one factory: do they sell directly to customers, or only produce and transfer?                                                                                                                                                            | Logic    | Every factory can produce, hold stock and sell.                                                                                                                      |
+| Q-4 | Document-number prefixes: one sequence per location (`A-INV-…`) or one company-wide sequence?                                                                                                                                                                   | Logic    | Per location, per document type.                                                                                                                                     |
 
 ## B. Customers and money
 
