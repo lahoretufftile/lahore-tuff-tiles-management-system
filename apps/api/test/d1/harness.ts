@@ -8,7 +8,6 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { getPlatformProxy } from 'wrangler';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const configPath = join(here, 'wrangler.toml');
 const require = createRequire(import.meta.url);
 const wranglerBin = join(dirname(require.resolve('wrangler/package.json')), 'bin', 'wrangler.js');
 
@@ -20,7 +19,8 @@ export interface LocalD1 {
 }
 
 /** A fresh local D1 database in a temporary folder. Nothing here talks to Cloudflare. */
-export async function createLocalD1(): Promise<LocalD1> {
+export async function createLocalD1(config = 'wrangler.toml'): Promise<LocalD1> {
+  const configPath = join(here, config);
   const state = mkdtempSync(join(tmpdir(), 'ltt-d1-'));
   const migrate = () =>
     execFileSync(

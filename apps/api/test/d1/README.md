@@ -7,7 +7,9 @@ Cloudflare account, create no hosted database and deploy nothing. The database i
 `wrangler.toml` is a placeholder.
 
 `probe-migrations/` holds small throwaway `p_` tables for the Stage A go/no-go checks.
-They are **not** the application schema. The real migrations will live in `/migrations`.
+They are **not** the application schema.
+
+`schema.test.ts` and `scenarios.test.ts` run against the real migrations in `/migrations`.
 
 A local pass does not prove hosted D1 behaviour. In particular the emulator accepted
 60 statements in one batch, while the hosted free plan allows 50 queries per Worker
