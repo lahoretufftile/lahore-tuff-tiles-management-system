@@ -39,5 +39,11 @@ jobs:
       - name: Tests
         run: npm run test
 
+      # Local D1 emulator only: no Cloudflare account, secrets or hosted database.
+      - name: Database tests (local D1)
+        run: npm run test:db
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+
       - name: Build web
         run: npm run build

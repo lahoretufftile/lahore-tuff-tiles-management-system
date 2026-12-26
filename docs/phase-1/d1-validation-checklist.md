@@ -19,3 +19,29 @@ rollback, trigger behaviour, foreign keys, limits, cost) carry over. New or chan
 | N-11 | A PIN approval is used at most once                                                                     | not run |
 | N-12 | Posted rows refuse edits except the listed one-time fields                                              | not run |
 | N-13 | Invoice correction with returns and refunds; supplier refund limits                                     | not run |
+
+## Stage A go/no-go checks (26 December 2026, local emulator only)
+
+Run with `npm run test:db` on throwaway probe tables (`apps/api/test/d1`), Wrangler 4.176.0. **The N items above
+remain not run**, and nothing has run on hosted D1.
+
+| #   | Check                                                                                   | Local result |
+| --- | --------------------------------------------------------------------------------------- | ------------ |
+| G1  | Migrations with multi-statement triggers apply from empty; a second run changes nothing | pass         |
+| G2  | A sealed document posts with its stock movement and audit row                           | pass         |
+| G3  | A failing last statement rolls back the whole batch and leaves no number gap            | pass         |
+| G4  | A trigger abort during posting rolls back the whole batch                               | pass         |
+| G5  | Stock cannot go below zero; of two dispatches of the last stock only one succeeds       | pass         |
+| G6  | A change that matches no row aborts the batch                                           | pass         |
+| G7  | Foreign keys, delete restriction, circular and self references                          | pass         |
+| G8  | Numbers stay consecutive under simultaneous and failing postings, and restart by year   | pass         |
+| G9  | Posted rows cannot be edited or deleted                                                 | pass         |
+| G10 | Only one active allocation per payment and target                                       | pass         |
+| G11 | A repeated submission creates one record                                                | pass         |
+| G12 | Whole-rupee rounding, overflow detection, safe integer range                            | pass, note 1 |
+| G13 | 200 lines inserted with one statement; limits                                           | pass, note 2 |
+
+1. D1 binds a JavaScript number as SQL `REAL`. Cast it, or calculate from an `INTEGER` column; otherwise Rs 100.49
+   rounds to 10099 paisa instead of 10000.
+2. The emulator refused 101 bound parameters but accepted 60 statements in one batch. The hosted free plan allows
+   50 queries per Worker invocation, so that limit is not tested here.

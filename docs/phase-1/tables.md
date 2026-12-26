@@ -1,6 +1,6 @@
 # Tables, columns and relationships
 
-**Design approved by the owner on 26 December 2026. Not implemented. Items marked Proposed are not approved.** No SQL, migration or database exists.
+**Design approved by the owner on 26 December 2026. Not implemented. Items marked Proposed are not approved.** No migration or database of this schema exists.
 This replaces the 45-table design, which is kept in [superseded/tables.md](superseded/tables.md).
 
 The design has **61 tables**. Nothing in it has been run, on Cloudflare D1 or on SQLite. The older SQLite
@@ -840,33 +840,38 @@ Goods sent back to the supplier. They leave stock.
 
 Money a supplier pays back. Not numbered.
 
-| Column                    | Type | Rules                                                                                                                       |
-| ------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------- |
-| `id`                      | ID   | primary key (ULID)                                                                                                          |
-| `supplier_id`             | ID   | references `suppliers`                                                                                                      |
-| `supplier_credit_note_id` | ID   | references `supplier_credit_notes`; the return or price reduction it settles; empty when an advance is given back; optional |
-| `supplier_payment_id`     | ID   | references `supplier_payments`; the original advance or payment whose money comes back                                      |
-| `cash_account_id`         | ID   | references `cash_accounts`; receiving account; Head Office (proposed)                                                       |
-| `refund_date`             | DATE |                                                                                                                             |
-| `amount_paisa`            | INT  | > 0                                                                                                                         |
-| `method`                  | TEXT | `cash` or `bank_transfer`                                                                                                   |
-| `reference_no`            | TEXT | optional                                                                                                                    |
-| `status`                  | TEXT | `unsealed`, `posted` or `void`                                                                                              |
-| `idempotency_key`         | TEXT | unique; one per form submission                                                                                             |
-| `approval_id`             | ID   | references `pin_approvals`; optional                                                                                        |
-| `created_by`              | ID   | references `employees`                                                                                                      |
-| `session_id`              | ID   | references `sessions`                                                                                                       |
-| `voided_by`               | ID   | references `employees`; set with `status = void`; optional                                                                  |
-| `void_approval_id`        | ID   | references `pin_approvals`; owner PIN approval, where the action needs one; optional                                        |
-| `voided_at`               | TS   | set with `status = void`; optional                                                                                          |
-| `void_reason`             | TEXT | required when void, at least 5 characters; optional                                                                         |
-| `replaces_id`             | ID   | references `supplier_refunds`; the voided record this one corrects; optional                                                |
+| Column                    | Type | Rules                                                                                                                                                     |
+| ------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                      | ID   | primary key (ULID)                                                                                                                                        |
+| `supplier_id`             | ID   | references `suppliers`                                                                                                                                    |
+| `supplier_credit_note_id` | ID   | references `supplier_credit_notes`; the return or price reduction it settles; empty when an advance is given back; optional                               |
+| `supplier_payment_id`     | ID   | references `supplier_payments`; the original advance or payment whose money comes back                                                                    |
+| `purchase_id`             | ID   | references `purchases`; required when the money is released from a purchase or a note is settled; empty for an advance not linked to a purchase; optional |
+| `cash_account_id`         | ID   | references `cash_accounts`; receiving account; Head Office (proposed)                                                                                     |
+| `refund_date`             | DATE |                                                                                                                                                           |
+| `amount_paisa`            | INT  | > 0                                                                                                                                                       |
+| `method`                  | TEXT | `cash` or `bank_transfer`                                                                                                                                 |
+| `reference_no`            | TEXT | optional                                                                                                                                                  |
+| `status`                  | TEXT | `unsealed`, `posted` or `void`                                                                                                                            |
+| `idempotency_key`         | TEXT | unique; one per form submission                                                                                                                           |
+| `approval_id`             | ID   | references `pin_approvals`; optional                                                                                                                      |
+| `created_by`              | ID   | references `employees`                                                                                                                                    |
+| `session_id`              | ID   | references `sessions`                                                                                                                                     |
+| `voided_by`               | ID   | references `employees`; set with `status = void`; optional                                                                                                |
+| `void_approval_id`        | ID   | references `pin_approvals`; owner PIN approval, where the action needs one; optional                                                                      |
+| `voided_at`               | TS   | set with `status = void`; optional                                                                                                                        |
+| `void_reason`             | TEXT | required when void, at least 5 characters; optional                                                                                                       |
+| `replaces_id`             | ID   | references `supplier_refunds`; the voided record this one corrects; optional                                                                              |
 
-- The supplier, payment and any note must match.
-- Excess = allocations to a purchase above its liability, including a purchase with nothing received.
-- Not above the payment's unallocated money plus its share of excess: on the note's purchase, or on any purchase when there is no note (X-118).
-- With a note, also not above the note amount less earlier refunds on it. A pending or bounced cheque payment cannot be refunded.
+- The supplier, payment, any note and any purchase must match.
+- A refund released against a purchase names that purchase. One refund covers one purchase; several purchases need separate refunds (X-121).
+- With a note, the purchase is the note's purchase. A refund of an advance not linked to any purchase has none.
+- Excess = payments applied to the purchase, less the value of goods received net of credit notes.
+- A refund may be taken from any payment on the overpaid purchase, up to the total actual excess (X-119).
+- From one payment: no more than its unused money plus what it has applied to that purchase, within the excess. Duplicate and excessive refunds are refused.
+- With a note, also not above the note amount less earlier refunds on it. Money of a pending or bounced cheque cannot be refunded.
 - Money taken from the excess is released first: the allocation is reversed and a smaller one entered, in the same batch.
+- Receipts are linked through the purchase; the receipt values used are kept in the audit log.
 - Posting creates the cash row. It does not affect profit and loss.
 
 ## 8. Production and stock
@@ -962,8 +967,9 @@ Opening stock, counts, damage and loss.
 | `void_reason`      | TEXT | required when void, at least 5 characters; optional                                                                           |
 | `replaces_id`      | ID   | references `stock_adjustments`; the voided record this one corrects; optional                                                 |
 
-- Posting requires an approval, except possibly for opening stock (proposed list).
-- Proposed: opening stock takes no `ADJ` number, like the other opening entries.
+- Posting requires an owner PIN approval, opening stock included.
+- Opening stock (`opening_balance`) takes no `ADJ` number. It is a separate record for each location, with quantities, date, location and audit history (X-120).
+- A wrong opening record is voided with a reason and entered again.
 
 ### `stock_adjustment_items`
 
@@ -1282,7 +1288,7 @@ Register of machinery, moulds and equipment, kept apart from materials.
 
 ## 11. Foreign-key catalogue
 
-**240 foreign keys** in total: 161 relationships listed below and drawn in [er-diagram.md](er-diagram.md), and 79
+**241 foreign keys** in total: 162 relationships listed below and drawn in [er-diagram.md](er-diagram.md), and 79
 attribution columns (who created, cancelled, approved, and from which session) that point at `employees`,
 `sessions` or `pin_approvals`. The attribution columns appear in the column tables above but are not drawn.
 All are `ON DELETE RESTRICT`.
@@ -1384,69 +1390,70 @@ All are `ON DELETE RESTRICT`.
 | 93  | `suppliers`                 | `supplier_refunds`             | `supplier_id`                  | yes      |
 | 94  | `supplier_credit_notes`     | `supplier_refunds`             | `supplier_credit_note_id`      | no       |
 | 95  | `supplier_payments`         | `supplier_refunds`             | `supplier_payment_id`          | yes      |
-| 96  | `cash_accounts`             | `supplier_refunds`             | `cash_account_id`              | yes      |
-| 97  | `pin_approvals`             | `supplier_refunds`             | `approval_id`                  | no       |
-| 98  | `supplier_refunds`          | `supplier_refunds`             | `replaces_id`                  | no       |
-| 99  | `products`                  | `recipes`                      | `product_id`                   | yes      |
-| 100 | `recipes`                   | `recipe_items`                 | `recipe_id`                    | yes      |
-| 101 | `raw_materials`             | `recipe_items`                 | `raw_material_id`              | yes      |
-| 102 | `locations`                 | `production_batches`           | `location_id`                  | yes      |
-| 103 | `products`                  | `production_batches`           | `product_id`                   | yes      |
-| 104 | `recipes`                   | `production_batches`           | `recipe_id`                    | yes      |
-| 105 | `production_batches`        | `production_batches`           | `replaces_id`                  | no       |
-| 106 | `production_batches`        | `production_material_usage`    | `batch_id`                     | yes      |
-| 107 | `raw_materials`             | `production_material_usage`    | `raw_material_id`              | yes      |
-| 108 | `locations`                 | `stock_adjustments`            | `location_id`                  | yes      |
-| 109 | `pin_approvals`             | `stock_adjustments`            | `approval_id`                  | no       |
-| 110 | `stock_adjustments`         | `stock_adjustments`            | `replaces_id`                  | no       |
-| 111 | `stock_adjustments`         | `stock_adjustment_items`       | `stock_adjustment_id`          | yes      |
-| 112 | `items`                     | `stock_adjustment_items`       | `item_id`                      | yes      |
-| 113 | `locations`                 | `stock_movements`              | `location_id`                  | yes      |
-| 114 | `items`                     | `stock_movements`              | `item_id`                      | yes      |
-| 115 | `sale_items`                | `stock_movements`              | `sale_item_id`                 | no       |
-| 116 | `sale_return_items`         | `stock_movements`              | `sale_return_item_id`          | no       |
-| 117 | `purchase_receipt_items`    | `stock_movements`              | `purchase_receipt_item_id`     | no       |
-| 118 | `supplier_return_items`     | `stock_movements`              | `supplier_return_item_id`      | no       |
-| 119 | `production_batches`        | `stock_movements`              | `production_batch_id`          | no       |
-| 120 | `production_material_usage` | `stock_movements`              | `production_material_usage_id` | no       |
-| 121 | `stock_adjustment_items`    | `stock_movements`              | `stock_adjustment_item_id`     | no       |
-| 122 | `stock_movements`           | `stock_movements`              | `reverses_movement_id`         | no       |
-| 123 | `locations`                 | `stock_balances`               | `location_id`                  | yes      |
-| 124 | `items`                     | `stock_balances`               | `item_id`                      | yes      |
-| 125 | `stock_movements`           | `stock_balances`               | `last_movement_id`             | yes      |
-| 126 | `expense_categories`        | `expense_categories`           | `parent_id`                    | no       |
-| 127 | `expense_categories`        | `expenses`                     | `category_id`                  | yes      |
-| 128 | `workers`                   | `expenses`                     | `worker_id`                    | no       |
-| 129 | `expenses`                  | `expenses`                     | `replaces_id`                  | no       |
-| 130 | `expenses`                  | `expense_splits`               | `expense_id`                   | yes      |
-| 131 | `locations`                 | `expense_splits`               | `location_id`                  | yes      |
-| 132 | `cash_accounts`             | `expense_payments`             | `cash_account_id`              | yes      |
-| 133 | `expense_payments`          | `expense_payments`             | `replaces_id`                  | no       |
-| 134 | `expense_payments`          | `expense_payment_allocations`  | `expense_payment_id`           | yes      |
-| 135 | `expenses`                  | `expense_payment_allocations`  | `expense_id`                   | yes      |
-| 136 | `locations`                 | `workers`                      | `location_id`                  | no       |
-| 137 | `workers`                   | `worker_advance_entries`       | `worker_id`                    | yes      |
-| 138 | `cash_accounts`             | `worker_advance_entries`       | `cash_account_id`              | no       |
-| 139 | `expenses`                  | `worker_advance_entries`       | `expense_id`                   | no       |
-| 140 | `worker_advance_entries`    | `worker_advance_entries`       | `replaces_id`                  | no       |
-| 141 | `locations`                 | `cash_accounts`                | `location_id`                  | yes      |
-| 142 | `locations`                 | `money_transfers`              | `location_id`                  | yes      |
-| 143 | `cash_accounts`             | `money_transfers`              | `from_account_id`              | yes      |
-| 144 | `cash_accounts`             | `money_transfers`              | `to_account_id`                | yes      |
-| 145 | `money_transfers`           | `money_transfers`              | `replaces_id`                  | no       |
-| 146 | `cash_accounts`             | `money_entries`                | `cash_account_id`              | no       |
-| 147 | `loans`                     | `money_entries`                | `loan_id`                      | no       |
-| 148 | `pin_approvals`             | `money_entries`                | `approval_id`                  | no       |
-| 149 | `money_entries`             | `money_entries`                | `replaces_id`                  | no       |
-| 150 | `cash_accounts`             | `cash_transactions`            | `cash_account_id`              | yes      |
-| 151 | `customer_payments`         | `cash_transactions`            | `customer_payment_id`          | no       |
-| 152 | `customer_refunds`          | `cash_transactions`            | `customer_refund_id`           | no       |
-| 153 | `supplier_payments`         | `cash_transactions`            | `supplier_payment_id`          | no       |
-| 154 | `supplier_refunds`          | `cash_transactions`            | `supplier_refund_id`           | no       |
-| 155 | `expense_payments`          | `cash_transactions`            | `expense_payment_id`           | no       |
-| 156 | `worker_advance_entries`    | `cash_transactions`            | `worker_advance_entry_id`      | no       |
-| 157 | `money_transfers`           | `cash_transactions`            | `money_transfer_id`            | no       |
-| 158 | `money_entries`             | `cash_transactions`            | `money_entry_id`               | no       |
-| 159 | `cash_transactions`         | `cash_transactions`            | `reverses_transaction_id`      | no       |
-| 160 | `locations`                 | `assets`                       | `location_id`                  | yes      |
-| 161 | `purchase_items`            | `assets`                       | `purchase_item_id`             | no       |
+| 96  | `purchases`                 | `supplier_refunds`             | `purchase_id`                  | no       |
+| 97  | `cash_accounts`             | `supplier_refunds`             | `cash_account_id`              | yes      |
+| 98  | `pin_approvals`             | `supplier_refunds`             | `approval_id`                  | no       |
+| 99  | `supplier_refunds`          | `supplier_refunds`             | `replaces_id`                  | no       |
+| 100 | `products`                  | `recipes`                      | `product_id`                   | yes      |
+| 101 | `recipes`                   | `recipe_items`                 | `recipe_id`                    | yes      |
+| 102 | `raw_materials`             | `recipe_items`                 | `raw_material_id`              | yes      |
+| 103 | `locations`                 | `production_batches`           | `location_id`                  | yes      |
+| 104 | `products`                  | `production_batches`           | `product_id`                   | yes      |
+| 105 | `recipes`                   | `production_batches`           | `recipe_id`                    | yes      |
+| 106 | `production_batches`        | `production_batches`           | `replaces_id`                  | no       |
+| 107 | `production_batches`        | `production_material_usage`    | `batch_id`                     | yes      |
+| 108 | `raw_materials`             | `production_material_usage`    | `raw_material_id`              | yes      |
+| 109 | `locations`                 | `stock_adjustments`            | `location_id`                  | yes      |
+| 110 | `pin_approvals`             | `stock_adjustments`            | `approval_id`                  | no       |
+| 111 | `stock_adjustments`         | `stock_adjustments`            | `replaces_id`                  | no       |
+| 112 | `stock_adjustments`         | `stock_adjustment_items`       | `stock_adjustment_id`          | yes      |
+| 113 | `items`                     | `stock_adjustment_items`       | `item_id`                      | yes      |
+| 114 | `locations`                 | `stock_movements`              | `location_id`                  | yes      |
+| 115 | `items`                     | `stock_movements`              | `item_id`                      | yes      |
+| 116 | `sale_items`                | `stock_movements`              | `sale_item_id`                 | no       |
+| 117 | `sale_return_items`         | `stock_movements`              | `sale_return_item_id`          | no       |
+| 118 | `purchase_receipt_items`    | `stock_movements`              | `purchase_receipt_item_id`     | no       |
+| 119 | `supplier_return_items`     | `stock_movements`              | `supplier_return_item_id`      | no       |
+| 120 | `production_batches`        | `stock_movements`              | `production_batch_id`          | no       |
+| 121 | `production_material_usage` | `stock_movements`              | `production_material_usage_id` | no       |
+| 122 | `stock_adjustment_items`    | `stock_movements`              | `stock_adjustment_item_id`     | no       |
+| 123 | `stock_movements`           | `stock_movements`              | `reverses_movement_id`         | no       |
+| 124 | `locations`                 | `stock_balances`               | `location_id`                  | yes      |
+| 125 | `items`                     | `stock_balances`               | `item_id`                      | yes      |
+| 126 | `stock_movements`           | `stock_balances`               | `last_movement_id`             | yes      |
+| 127 | `expense_categories`        | `expense_categories`           | `parent_id`                    | no       |
+| 128 | `expense_categories`        | `expenses`                     | `category_id`                  | yes      |
+| 129 | `workers`                   | `expenses`                     | `worker_id`                    | no       |
+| 130 | `expenses`                  | `expenses`                     | `replaces_id`                  | no       |
+| 131 | `expenses`                  | `expense_splits`               | `expense_id`                   | yes      |
+| 132 | `locations`                 | `expense_splits`               | `location_id`                  | yes      |
+| 133 | `cash_accounts`             | `expense_payments`             | `cash_account_id`              | yes      |
+| 134 | `expense_payments`          | `expense_payments`             | `replaces_id`                  | no       |
+| 135 | `expense_payments`          | `expense_payment_allocations`  | `expense_payment_id`           | yes      |
+| 136 | `expenses`                  | `expense_payment_allocations`  | `expense_id`                   | yes      |
+| 137 | `locations`                 | `workers`                      | `location_id`                  | no       |
+| 138 | `workers`                   | `worker_advance_entries`       | `worker_id`                    | yes      |
+| 139 | `cash_accounts`             | `worker_advance_entries`       | `cash_account_id`              | no       |
+| 140 | `expenses`                  | `worker_advance_entries`       | `expense_id`                   | no       |
+| 141 | `worker_advance_entries`    | `worker_advance_entries`       | `replaces_id`                  | no       |
+| 142 | `locations`                 | `cash_accounts`                | `location_id`                  | yes      |
+| 143 | `locations`                 | `money_transfers`              | `location_id`                  | yes      |
+| 144 | `cash_accounts`             | `money_transfers`              | `from_account_id`              | yes      |
+| 145 | `cash_accounts`             | `money_transfers`              | `to_account_id`                | yes      |
+| 146 | `money_transfers`           | `money_transfers`              | `replaces_id`                  | no       |
+| 147 | `cash_accounts`             | `money_entries`                | `cash_account_id`              | no       |
+| 148 | `loans`                     | `money_entries`                | `loan_id`                      | no       |
+| 149 | `pin_approvals`             | `money_entries`                | `approval_id`                  | no       |
+| 150 | `money_entries`             | `money_entries`                | `replaces_id`                  | no       |
+| 151 | `cash_accounts`             | `cash_transactions`            | `cash_account_id`              | yes      |
+| 152 | `customer_payments`         | `cash_transactions`            | `customer_payment_id`          | no       |
+| 153 | `customer_refunds`          | `cash_transactions`            | `customer_refund_id`           | no       |
+| 154 | `supplier_payments`         | `cash_transactions`            | `supplier_payment_id`          | no       |
+| 155 | `supplier_refunds`          | `cash_transactions`            | `supplier_refund_id`           | no       |
+| 156 | `expense_payments`          | `cash_transactions`            | `expense_payment_id`           | no       |
+| 157 | `worker_advance_entries`    | `cash_transactions`            | `worker_advance_entry_id`      | no       |
+| 158 | `money_transfers`           | `cash_transactions`            | `money_transfer_id`            | no       |
+| 159 | `money_entries`             | `cash_transactions`            | `money_entry_id`               | no       |
+| 160 | `cash_transactions`         | `cash_transactions`            | `reverses_transaction_id`      | no       |
+| 161 | `locations`                 | `assets`                       | `location_id`                  | yes      |
+| 162 | `purchase_items`            | `assets`                       | `purchase_item_id`             | no       |

@@ -1,7 +1,10 @@
 # Phase 1: database design
 
-**Status: design approved by the owner on 26 December 2026. Documentation only.** No SQL, migrations, database,
-application code or Cloudflare resources. Nothing is implemented.
+**Status: design approved by the owner on 26 December 2026.** This folder is documentation only. No schema, migrations,
+database, application code or Cloudflare resources exist for it. Nothing of the design is implemented.
+
+Phase 2 Stage A adds local D1 go/no-go tests on throwaway tables (`apps/api/test/d1`). No part of the 61-table
+schema exists yet.
 
 The design has **61 tables** and replaces the 45-table design, which is kept in [superseded/](superseded/).
 Nothing in the design has been run anywhere; the older SQLite prototypes do not apply to it.

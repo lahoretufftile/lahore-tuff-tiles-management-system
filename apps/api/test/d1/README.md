@@ -1,0 +1,20 @@
+# Local D1 tests
+
+Run from the repository root: `npm run test:db`.
+
+These tests use Wrangler's **local** D1 emulator in a temporary folder. They need no
+Cloudflare account, create no hosted database and deploy nothing. The database id in
+`wrangler.toml` is a placeholder.
+
+`probe-migrations/` holds small throwaway `p_` tables for the Stage A go/no-go checks.
+They are **not** the application schema. The real migrations will live in `/migrations`.
+
+A local pass does not prove hosted D1 behaviour. In particular the emulator accepted
+60 statements in one batch, while the hosted free plan allows 50 queries per Worker
+invocation.
+
+D1 receives a bound JavaScript number as SQL `REAL`. Use `CAST(? AS INTEGER)`, or
+calculate from an `INTEGER` column, before any money or quantity arithmetic.
+
+`@cloudflare/vitest-pool-workers` is not used: version 0.23.0 requires Vitest ^4.1 and
+this project stays on Vitest 5.
