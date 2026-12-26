@@ -1,7 +1,7 @@
 # Entity-relationship diagrams
 
 **Design approved by the owner on 26 December 2026. Not implemented. Items marked Proposed are not approved.** Generated from the same model as the
-column tables in [tables.md](tables.md): 61 tables and 161 drawn relationships. The previous diagrams are in
+column tables in [tables.md](tables.md): 61 tables and 162 drawn relationships. The previous diagrams are in
 [superseded/er-diagram.md](superseded/er-diagram.md).
 
 `||` exactly one, `|o` zero or one, `o{` zero or many, `o|` zero or one child. Each line is labelled with the
@@ -141,6 +141,7 @@ erDiagram
     suppliers ||--o{ supplier_refunds : "supplier_id"
     supplier_credit_notes |o--o{ supplier_refunds : "supplier_credit_note_id"
     supplier_payments ||--o{ supplier_refunds : "supplier_payment_id"
+    purchases |o--o{ supplier_refunds : "purchase_id"
     cash_accounts ||--o{ supplier_refunds : "cash_account_id"
     pin_approvals |o--o{ supplier_refunds : "approval_id"
     supplier_refunds |o--o{ supplier_refunds : "replaces_id"

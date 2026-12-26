@@ -146,6 +146,10 @@ flowchart LR
 - **Money returned by a supplier (X-114, X-118)** is received by cash or bank transfer and linked to the original
   payment, and to the return or price reduction when there is one. Only money not covering received goods can come
   back: a refund is never more than the supplier is still holding from that payment.
+  - **Overpaid purchase (X-119, X-121):** the refund may be taken against either payment, up to the total actual
+    excess. It names the purchase; one refund covers one purchase. An advance not linked to a purchase needs none.
+    Example: payments of Rs 30,000 and Rs 20,000 on a Rs 50,000 purchase with Rs 40,000 received leave Rs 10,000
+    refundable, from either payment or as Rs 6,000 and Rs 4,000.
   - With a note: Rs 10,000 of paid goods are returned; the supplier may refund Rs 4,000 now and Rs 6,000 later.
   - Without a note: Rs 50,000 is paid in advance and nothing has arrived; a refund of Rs 20,000 leaves a Rs 30,000
     advance.
@@ -290,5 +294,7 @@ cash account), Head Office acknowledgement, and the void fields. Order status is
 | Supplier due / advance                | `purchases` of type `opening_balance` / `supplier_payments` with `opening_advance` |
 | Pending outgoing cheques, open orders | normal supplier, expense or refund payment (state `pending`); normal orders        |
 | Worker advances, loans                | `opening` entry; `opening_loan` entry                                              |
+
+Opening stock (X-120) is a separate record for each location, with the owner PIN and no `ADJ` number.
 
 The start date and figures are not yet given (R12).

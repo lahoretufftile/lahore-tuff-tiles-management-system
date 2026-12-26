@@ -360,10 +360,17 @@ is not superseded below is approved.
 | X-116 | Returns     | **Approved 2026-12-24.** Returns are valued at the corrected invoice price. Total return credits never exceed the corrected value of the invoice line. Clarifies X-110.                                                                                                                   |
 | X-117 | Corrections | **Approved 2026-12-24.** Once goods have been returned, the invoice customer or product cannot be changed. The original records are preserved and the proper correction process is used.                                                                                                  |
 | X-118 | Suppliers   | **Approved 2026-12-24.** A supplier may refund an advance when there is no return or price reduction. The refund links to the original advance and balances are updated.                                                                                                                  |
+| X-119 | Suppliers   | **Approved 2026-12-26.** A supplier refund may be taken against either payment on an overpaid purchase, up to the total actual excess after goods receipts and other adjustments. Duplicate and excessive refunds are prevented, with links to supplier, purchase, payments and receipts. |
+| X-120 | Stock       | **Approved 2026-12-26.** Opening stock takes no `ADJ` number. It is a separate opening-stock record for each location, requires the owner PIN, and keeps quantities, date, location and audit history.                                                                                    |
+| X-121 | Suppliers   | **Approved 2026-12-26.** A refund released against a purchase names that purchase (`supplier_refunds.purchase_id`). One refund covers one purchase. Refunds of advances not linked to a purchase need none. Supplier and original payment links are kept.                                 |
 
 **Approval, 26 December 2026.** The owner approved the 61-table Phase 1 design (documentation only) and confirmed
 the reading of X-117: after goods from one line are returned, unaffected invoice lines can still be corrected,
 while the customer and the returned product stay locked. Items marked Proposed are not covered.
+
+**Approval, 26 December 2026 (Phase 2).** The owner approved the Phase 2 database implementation plan, including
+tests against a local D1 emulator, and X-119 to X-121 (called D1 to D3 in the plan). Work is approved stage by
+stage, starting with Stage A.
 
 #### Superseded on 2026-12-24 (kept for history, not active)
 
