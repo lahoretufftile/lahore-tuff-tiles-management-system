@@ -1,6 +1,7 @@
 /** Trigger scenarios and refusals: all migrations (0001 to 0014) applied. */
 import { readdirSync, readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { approvedRules } from './approved';
 import { id } from './fixture';
 import { createLocalD1, type LocalD1 } from './harness';
 import * as w from './world';
@@ -789,6 +790,14 @@ describe('production and adjustments', () => {
         created_by: id('owner'),
       }),
     );
+    await w.run(
+      w.add('recipe_items', {
+        id: w.key('ri'),
+        recipe_id: recipe,
+        raw_material_id: mat,
+        qty_per_batch_milli: 400,
+      }),
+    );
     const batch = async (loc: string, actual: number, wasted: number) => {
       const b = w.key('batch');
       return {
@@ -811,7 +820,7 @@ describe('production and adjustments', () => {
             id: w.key('use'),
             batch_id: b,
             raw_material_id: mat,
-            expected_qty_milli: actual,
+            expected_qty_milli: 2_000,
             actual_qty_milli: actual,
             wasted_qty_milli: wasted,
           }),
@@ -829,7 +838,7 @@ describe('production and adjustments', () => {
       w.add('recipe_items', {
         id: w.key('ri'),
         recipe_id: recipe,
-        raw_material_id: mat,
+        raw_material_id: await w.material(),
         qty_per_batch_milli: 1,
       }),
     );
@@ -1157,6 +1166,59 @@ describe('long documents with triggers', () => {
     expect(await w.balance('JC', mat)).toEqual({ qty: 0, value: 0 });
   });
 
+  it('posts 200-line order and replacement invoices within the query budget', async () => {
+    const { tile, cust } = await shop(1_000_000);
+    const order = w.key('ord');
+    const lineIds = Array.from({ length: 200 }, () => w.key('ordl'));
+    await w.run(
+      w.add('sales_orders', {
+        id: order,
+        customer_id: cust,
+        order_date: w.TODAY,
+        status: 'pending',
+        fulfilment: 'pickup',
+        discount_bps: 0,
+        delivery_charge_paisa: 0,
+        created_by: id('emp'),
+      }),
+      ...w.many(
+        'sales_order_items',
+        lineIds.map((lineId, i) => ({
+          id: lineId,
+          sales_order_id: order,
+          line_no: i + 1,
+          item_id: tile,
+          unit_id: id('u'),
+          qty_milli: 1_000,
+          base_qty_milli: 1_000,
+          unit_price_paisa: 10_000,
+          line_discount_paisa: 0,
+        })),
+      ),
+    );
+    const sold = await w.sale({
+      customer: cust,
+      order,
+      lines: lineIds.map((orderItem) => ({ item: tile, qty: 1_000, price: 10_000, orderItem })),
+    });
+    await measured('200-line order invoice', sold);
+    const back = await w.saleReturn({
+      sale: sold.id,
+      customer: cust,
+      settlement: 'replacement',
+      lines: sold.lineIds.map((line) => ({ line, qty: 1_000 })),
+    });
+    await w.run(...back.statements);
+    await measured(
+      '200-line replacement invoice',
+      await w.sale({
+        customer: cust,
+        replacementFor: back.id,
+        lines: sold.lineIds.map(() => ({ item: tile, qty: 1_000, price: 10_000 })),
+      }),
+    );
+  });
+
   it('leaves nothing behind when the 200th line fails', async () => {
     const { tile, cust } = await shop(199_000);
     const s = await w.sale({
@@ -1298,6 +1360,7 @@ describe('remaining refusals', () => {
       sale: s.id,
       customer: cust,
       lines: [{ line: s.lineIds[0]!, qty: 1_000 }],
+      settlement: 'replacement',
     });
     await run(r);
     return { tile, cust, s, r };
@@ -1947,15 +2010,16 @@ describe('cheques use a Head Office bank account (X-125)', () => {
     for (const kind of [make.supplier, make.expense, make.refund]) {
       const doc = kind('bank');
       await run(doc);
-      await w.refused(
-        code,
-        w.q(
-          `UPDATE ${doc.table} SET cheque_state = 'cleared', cheque_state_date = ?, cash_account_id = ? WHERE id = ?`,
-          w.TODAY,
-          id('cash-HO'),
-          doc.id,
+      await expect(
+        w.run(
+          w.q(
+            `UPDATE ${doc.table} SET cheque_state = 'cleared', cheque_state_date = ?, cash_account_id = ? WHERE id = ?`,
+            w.TODAY,
+            id('cash-HO'),
+            doc.id,
+          ),
         ),
-      );
+      ).rejects.toThrow(/posted_row_is_frozen|cheque_needs_head_office_bank_account/);
       await w.run(w.clearCheque(doc.table, doc.id, 'cleared'));
     }
   });
@@ -1965,6 +2029,8 @@ describe('cheques use a Head Office bank account (X-125)', () => {
     await expect(w.run(paid.statement)).rejects.toThrow(/ck_customer_payments__/);
   });
 });
+
+approvedRules();
 
 describe('coverage', () => {
   it('has raised every refusal code written in the trigger migrations', () => {

@@ -10,8 +10,8 @@ Cloudflare account, create no hosted database and deploy nothing. The database i
 They are **not** the application schema.
 
 `schema.test.ts` and `scenarios.test.ts` apply migrations 0001 to 0008 only (tables without triggers).
-`rules.test.ts` applies all migrations and tests the triggers; `world.ts` builds its data. Its last test fails
-if any refusal code in the migrations was never raised.
+`rules.test.ts` applies all migrations and tests the triggers; `world.ts` builds its data and `approved.ts` holds
+the X-126 to X-128 tests it runs. Its last test fails if any refusal code in the migrations was never raised.
 
 A local pass does not prove hosted D1 behaviour. In particular the emulator accepted
 60 statements in one batch, while the hosted free plan allows 50 queries per Worker

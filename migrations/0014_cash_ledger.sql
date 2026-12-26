@@ -1,4 +1,4 @@
--- Migration 0014: cash and bank ledger rows must match their source.
+-- Migration 0014: cash ledger rows match their source, and no balance goes below zero.
 -- Source of truth: docs/phase-1. A failed rule aborts the whole D1 batch.
 
 CREATE TRIGGER tr_cash_transactions__exact
@@ -38,4 +38,48 @@ BEGIN
   WHERE NEW.reverses_transaction_id IS NOT NULL AND NEW.money_transfer_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM money_transfers d WHERE d.id = NEW.money_transfer_id AND d.status = 'void');
   SELECT RAISE(ABORT, 'reversal_without_void')
   WHERE NEW.reverses_transaction_id IS NOT NULL AND NEW.money_entry_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM money_entries d WHERE d.id = NEW.money_entry_id AND d.status = 'void');
+END;
+
+CREATE TRIGGER tr_cash_transactions__funds
+AFTER INSERT ON cash_transactions
+WHEN NEW.amount_paisa < 0
+BEGIN
+  SELECT RAISE(ABORT, 'insufficient_funds')
+  WHERE (SELECT COALESCE(SUM(amount_paisa), 0) FROM cash_transactions WHERE cash_account_id = NEW.cash_account_id)
+      - (SELECT COALESCE(SUM(amount_paisa), 0) FROM supplier_payments WHERE cash_account_id = NEW.cash_account_id AND status = 'posted' AND cheque_state = 'pending')
+      - (SELECT COALESCE(SUM(amount_paisa), 0) FROM expense_payments WHERE cash_account_id = NEW.cash_account_id AND status = 'posted' AND cheque_state = 'pending')
+      - (SELECT COALESCE(SUM(amount_paisa), 0) FROM customer_refunds WHERE cash_account_id = NEW.cash_account_id AND status = 'posted' AND cheque_state = 'pending') < 0;
+END;
+
+CREATE TRIGGER tr_supplier_payments__cheque_reserves_funds
+AFTER INSERT ON supplier_payments
+WHEN NEW.method = 'cheque'
+BEGIN
+  SELECT RAISE(ABORT, 'insufficient_funds')
+  WHERE (SELECT COALESCE(SUM(amount_paisa), 0) FROM cash_transactions WHERE cash_account_id = NEW.cash_account_id)
+      - (SELECT COALESCE(SUM(amount_paisa), 0) FROM supplier_payments WHERE cash_account_id = NEW.cash_account_id AND status = 'posted' AND cheque_state = 'pending')
+      - (SELECT COALESCE(SUM(amount_paisa), 0) FROM expense_payments WHERE cash_account_id = NEW.cash_account_id AND status = 'posted' AND cheque_state = 'pending')
+      - (SELECT COALESCE(SUM(amount_paisa), 0) FROM customer_refunds WHERE cash_account_id = NEW.cash_account_id AND status = 'posted' AND cheque_state = 'pending') < 0;
+END;
+
+CREATE TRIGGER tr_customer_refunds__cheque_reserves_funds
+AFTER INSERT ON customer_refunds
+WHEN NEW.method = 'cheque'
+BEGIN
+  SELECT RAISE(ABORT, 'insufficient_funds')
+  WHERE (SELECT COALESCE(SUM(amount_paisa), 0) FROM cash_transactions WHERE cash_account_id = NEW.cash_account_id)
+      - (SELECT COALESCE(SUM(amount_paisa), 0) FROM supplier_payments WHERE cash_account_id = NEW.cash_account_id AND status = 'posted' AND cheque_state = 'pending')
+      - (SELECT COALESCE(SUM(amount_paisa), 0) FROM expense_payments WHERE cash_account_id = NEW.cash_account_id AND status = 'posted' AND cheque_state = 'pending')
+      - (SELECT COALESCE(SUM(amount_paisa), 0) FROM customer_refunds WHERE cash_account_id = NEW.cash_account_id AND status = 'posted' AND cheque_state = 'pending') < 0;
+END;
+
+CREATE TRIGGER tr_expense_payments__cheque_reserves_funds
+AFTER UPDATE OF status ON expense_payments
+WHEN OLD.status = 'unsealed' AND NEW.status = 'posted' AND NEW.method = 'cheque'
+BEGIN
+  SELECT RAISE(ABORT, 'insufficient_funds')
+  WHERE (SELECT COALESCE(SUM(amount_paisa), 0) FROM cash_transactions WHERE cash_account_id = NEW.cash_account_id)
+      - (SELECT COALESCE(SUM(amount_paisa), 0) FROM supplier_payments WHERE cash_account_id = NEW.cash_account_id AND status = 'posted' AND cheque_state = 'pending')
+      - (SELECT COALESCE(SUM(amount_paisa), 0) FROM expense_payments WHERE cash_account_id = NEW.cash_account_id AND status = 'posted' AND cheque_state = 'pending')
+      - (SELECT COALESCE(SUM(amount_paisa), 0) FROM customer_refunds WHERE cash_account_id = NEW.cash_account_id AND status = 'posted' AND cheque_state = 'pending') < 0;
 END;

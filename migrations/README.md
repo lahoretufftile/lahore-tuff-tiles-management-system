@@ -36,10 +36,14 @@ The application (Stage D onwards) still has to enforce these:
 - that an audit row is written, with a reason where one is required;
 - cancelling an invoice that has a return must post its replacement in the same batch (the database only
   checks that the replacement exists);
-- production quantities against the recipe's expected quantities;
-- the four cash accounts for HO, JC, PH and PL must be created at setup (no data is seeded).
+- the four cash accounts for HO, JC, PH and PL must be created at setup (no data is seeded), with opening
+  balances entered before any payment;
+- the correction of spent money (workflows section 10) must be one batch with its audit rows;
+- replacement goods must be invoiced as a replacement, and order goods against their order. The database cannot
+  tell that an unlinked invoice was meant to be either.
 
-Also not refused: dispatching more than an order's quantity, and a cash balance going below zero.
+The database enforces the cash balance (`insufficient_funds`), recipe and dispatch rules (X-126 to X-128).
+`v_production_variance` lists expected and actual material use.
 
 No hosted database exists. Tests apply them to a local emulator with `npm run test:db`.
 

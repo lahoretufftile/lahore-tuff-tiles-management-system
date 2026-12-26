@@ -749,10 +749,10 @@ BEGIN
 END;
 
 CREATE TRIGGER tr_customer_payments__keys_fixed
-BEFORE UPDATE OF id, idempotency_key, replaces_id ON customer_payments
+BEFORE UPDATE OF id, idempotency_key ON customer_payments
 BEGIN
   SELECT RAISE(ABORT, 'key_is_fixed')
-  WHERE NEW.id IS NOT OLD.id OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.replaces_id IS NOT OLD.replaces_id;
+  WHERE NEW.id IS NOT OLD.id OR NEW.idempotency_key IS NOT OLD.idempotency_key;
 END;
 
 CREATE TRIGGER tr_payment_allocations__no_overwrite
@@ -973,10 +973,10 @@ BEGIN
 END;
 
 CREATE TRIGGER tr_supplier_refunds__keys_fixed
-BEFORE UPDATE OF id, idempotency_key, replaces_id ON supplier_refunds
+BEFORE UPDATE OF id, idempotency_key ON supplier_refunds
 BEGIN
   SELECT RAISE(ABORT, 'key_is_fixed')
-  WHERE NEW.id IS NOT OLD.id OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.replaces_id IS NOT OLD.replaces_id;
+  WHERE NEW.id IS NOT OLD.id OR NEW.idempotency_key IS NOT OLD.idempotency_key;
 END;
 
 CREATE TRIGGER tr_recipes__no_overwrite
@@ -1198,10 +1198,10 @@ BEGIN
 END;
 
 CREATE TRIGGER tr_worker_advance_entries__keys_fixed
-BEFORE UPDATE OF id, idempotency_key, replaces_id ON worker_advance_entries
+BEFORE UPDATE OF id, idempotency_key ON worker_advance_entries
 BEGIN
   SELECT RAISE(ABORT, 'key_is_fixed')
-  WHERE NEW.id IS NOT OLD.id OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.replaces_id IS NOT OLD.replaces_id;
+  WHERE NEW.id IS NOT OLD.id OR NEW.idempotency_key IS NOT OLD.idempotency_key;
 END;
 
 CREATE TRIGGER tr_cash_accounts__no_overwrite
@@ -1229,10 +1229,10 @@ BEGIN
 END;
 
 CREATE TRIGGER tr_money_transfers__keys_fixed
-BEFORE UPDATE OF id, idempotency_key, replaces_id ON money_transfers
+BEFORE UPDATE OF id, idempotency_key ON money_transfers
 BEGIN
   SELECT RAISE(ABORT, 'key_is_fixed')
-  WHERE NEW.id IS NOT OLD.id OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.replaces_id IS NOT OLD.replaces_id;
+  WHERE NEW.id IS NOT OLD.id OR NEW.idempotency_key IS NOT OLD.idempotency_key;
 END;
 
 CREATE TRIGGER tr_loans__no_overwrite
@@ -1258,10 +1258,10 @@ BEGIN
 END;
 
 CREATE TRIGGER tr_money_entries__keys_fixed
-BEFORE UPDATE OF id, idempotency_key, replaces_id ON money_entries
+BEFORE UPDATE OF id, idempotency_key ON money_entries
 BEGIN
   SELECT RAISE(ABORT, 'key_is_fixed')
-  WHERE NEW.id IS NOT OLD.id OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.replaces_id IS NOT OLD.replaces_id;
+  WHERE NEW.id IS NOT OLD.id OR NEW.idempotency_key IS NOT OLD.idempotency_key;
 END;
 
 CREATE TRIGGER tr_cash_transactions__no_overwrite
@@ -1357,7 +1357,7 @@ BEGIN
   SELECT RAISE(ABORT, 'invalid_status_change')
   WHERE NOT (NEW.status = OLD.status OR (OLD.status = 'unsealed' AND NEW.status = 'posted') OR (OLD.status = 'posted' AND NEW.status = 'void'));
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
-  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.location_id IS NOT OLD.location_id OR NEW.doc_year IS NOT OLD.doc_year OR NEW.doc_seq IS NOT OLD.doc_seq OR NEW.doc_no IS NOT OLD.doc_no OR NEW.customer_id IS NOT OLD.customer_id OR NEW.sales_order_id IS NOT OLD.sales_order_id OR NEW.sale_return_id IS NOT OLD.sale_return_id OR NEW.payment_date IS NOT OLD.payment_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.method IS NOT OLD.method OR NEW.cash_account_id IS NOT OLD.cash_account_id OR NEW.reference_no IS NOT OLD.reference_no OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id OR NEW.replaces_id IS NOT OLD.replaces_id);
+  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.location_id IS NOT OLD.location_id OR NEW.doc_year IS NOT OLD.doc_year OR NEW.doc_seq IS NOT OLD.doc_seq OR NEW.doc_no IS NOT OLD.doc_no OR NEW.customer_id IS NOT OLD.customer_id OR NEW.sales_order_id IS NOT OLD.sales_order_id OR NEW.sale_return_id IS NOT OLD.sale_return_id OR NEW.payment_date IS NOT OLD.payment_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.method IS NOT OLD.method OR NEW.cash_account_id IS NOT OLD.cash_account_id OR NEW.reference_no IS NOT OLD.reference_no OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id);
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
   WHERE OLD.status <> 'unsealed' AND NOT (OLD.status = 'posted' AND NEW.status = 'void') AND (NEW.voided_by IS NOT OLD.voided_by OR NEW.void_approval_id IS NOT OLD.void_approval_id OR NEW.voided_at IS NOT OLD.voided_at OR NEW.void_reason IS NOT OLD.void_reason);
   SELECT RAISE(ABORT, 'set_only_once')
@@ -1369,6 +1369,11 @@ BEGIN
       - (SELECT COALESCE(SUM(amount_paisa), 0) FROM payment_allocations WHERE customer_payment_id = NEW.id AND status = 'active')
       - (SELECT COALESCE(SUM(amount_paisa), 0) FROM customer_refunds WHERE customer_payment_id = NEW.id AND status = 'posted' AND cheque_state IS NOT 'bounced')
     END);
+  SELECT RAISE(ABORT, 'correction_link_refused')
+  WHERE NEW.replaces_id IS NOT OLD.replaces_id AND NOT (
+      OLD.replaces_id IS NULL AND OLD.status = 'posted' AND NEW.status = 'posted' AND NEW.replaces_id <> NEW.id
+      AND EXISTS (SELECT 1 FROM customer_payments o WHERE o.id = NEW.replaces_id AND o.status = 'void')
+      AND NOT EXISTS (SELECT 1 FROM customer_payments o WHERE o.replaces_id = NEW.replaces_id));
 END;
 
 CREATE TRIGGER tr_customer_payments__replaces_void
@@ -1439,11 +1444,11 @@ BEGIN
   SELECT RAISE(ABORT, 'invalid_status_change')
   WHERE NOT (NEW.status = OLD.status OR (OLD.status = 'unsealed' AND NEW.status = 'posted') OR (OLD.status = 'posted' AND NEW.status = 'void'));
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
-  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.customer_id IS NOT OLD.customer_id OR NEW.customer_payment_id IS NOT OLD.customer_payment_id OR NEW.sales_order_id IS NOT OLD.sales_order_id OR NEW.sale_return_id IS NOT OLD.sale_return_id OR NEW.refund_date IS NOT OLD.refund_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.method IS NOT OLD.method OR NEW.reference_no IS NOT OLD.reference_no OR NEW.reason IS NOT OLD.reason OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.approval_id IS NOT OLD.approval_id OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id OR NEW.replaces_id IS NOT OLD.replaces_id);
+  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.customer_id IS NOT OLD.customer_id OR NEW.customer_payment_id IS NOT OLD.customer_payment_id OR NEW.sales_order_id IS NOT OLD.sales_order_id OR NEW.sale_return_id IS NOT OLD.sale_return_id OR NEW.cash_account_id IS NOT OLD.cash_account_id OR NEW.refund_date IS NOT OLD.refund_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.method IS NOT OLD.method OR NEW.reference_no IS NOT OLD.reference_no OR NEW.reason IS NOT OLD.reason OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.approval_id IS NOT OLD.approval_id OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id OR NEW.replaces_id IS NOT OLD.replaces_id);
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
   WHERE OLD.status <> 'unsealed' AND NOT (OLD.status = 'posted' AND NEW.status = 'void') AND (NEW.voided_by IS NOT OLD.voided_by OR NEW.void_approval_id IS NOT OLD.void_approval_id OR NEW.voided_at IS NOT OLD.voided_at OR NEW.void_reason IS NOT OLD.void_reason);
   SELECT RAISE(ABORT, 'invalid_cheque_change')
-  WHERE OLD.status <> 'unsealed' AND (NEW.cheque_state IS NOT OLD.cheque_state OR NEW.cheque_state_date IS NOT OLD.cheque_state_date OR NEW.cash_account_id IS NOT OLD.cash_account_id) AND NOT (OLD.status = 'posted' AND NEW.status = 'posted' AND OLD.cheque_state IS 'pending' AND NEW.cheque_state IN ('cleared', 'bounced') AND NEW.cheque_state_date IS NOT NULL);
+  WHERE OLD.status <> 'unsealed' AND (NEW.cheque_state IS NOT OLD.cheque_state OR NEW.cheque_state_date IS NOT OLD.cheque_state_date) AND NOT (OLD.status = 'posted' AND NEW.status = 'posted' AND OLD.cheque_state IS 'pending' AND NEW.cheque_state IN ('cleared', 'bounced') AND NEW.cheque_state_date IS NOT NULL);
 END;
 
 CREATE TRIGGER tr_customer_refunds__replaces_void
@@ -1559,11 +1564,11 @@ BEGIN
   SELECT RAISE(ABORT, 'invalid_status_change')
   WHERE NOT (NEW.status = OLD.status OR (OLD.status = 'unsealed' AND NEW.status = 'posted') OR (OLD.status = 'posted' AND NEW.status = 'void'));
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
-  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.supplier_id IS NOT OLD.supplier_id OR NEW.payment_date IS NOT OLD.payment_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.method IS NOT OLD.method OR NEW.reference_no IS NOT OLD.reference_no OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id OR NEW.replaces_id IS NOT OLD.replaces_id);
+  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.supplier_id IS NOT OLD.supplier_id OR NEW.payment_date IS NOT OLD.payment_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.method IS NOT OLD.method OR NEW.cash_account_id IS NOT OLD.cash_account_id OR NEW.reference_no IS NOT OLD.reference_no OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id OR NEW.replaces_id IS NOT OLD.replaces_id);
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
   WHERE OLD.status <> 'unsealed' AND NOT (OLD.status = 'posted' AND NEW.status = 'void') AND (NEW.voided_by IS NOT OLD.voided_by OR NEW.void_approval_id IS NOT OLD.void_approval_id OR NEW.voided_at IS NOT OLD.voided_at OR NEW.void_reason IS NOT OLD.void_reason);
   SELECT RAISE(ABORT, 'invalid_cheque_change')
-  WHERE OLD.status <> 'unsealed' AND (NEW.cheque_state IS NOT OLD.cheque_state OR NEW.cheque_state_date IS NOT OLD.cheque_state_date OR NEW.cash_account_id IS NOT OLD.cash_account_id) AND NOT (OLD.status = 'posted' AND NEW.status = 'posted' AND OLD.cheque_state IS 'pending' AND NEW.cheque_state IN ('cleared', 'bounced') AND NEW.cheque_state_date IS NOT NULL);
+  WHERE OLD.status <> 'unsealed' AND (NEW.cheque_state IS NOT OLD.cheque_state OR NEW.cheque_state_date IS NOT OLD.cheque_state_date) AND NOT (OLD.status = 'posted' AND NEW.status = 'posted' AND OLD.cheque_state IS 'pending' AND NEW.cheque_state IN ('cleared', 'bounced') AND NEW.cheque_state_date IS NOT NULL);
   SELECT RAISE(ABORT, 'cached_value_is_maintained')
   WHERE NEW.unallocated_paisa IS NOT OLD.unallocated_paisa AND NEW.unallocated_paisa IS NOT (CASE WHEN NEW.status <> 'posted' OR NEW.cheque_state IS 'bounced' THEN 0 ELSE NEW.amount_paisa
       - (SELECT COALESCE(SUM(amount_paisa), 0) FROM supplier_payment_allocations WHERE supplier_payment_id = NEW.id AND status = 'active')
@@ -1648,9 +1653,14 @@ BEGIN
   SELECT RAISE(ABORT, 'invalid_status_change')
   WHERE NOT (NEW.status = OLD.status OR (OLD.status = 'unsealed' AND NEW.status = 'posted') OR (OLD.status = 'posted' AND NEW.status = 'void'));
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
-  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.supplier_id IS NOT OLD.supplier_id OR NEW.supplier_credit_note_id IS NOT OLD.supplier_credit_note_id OR NEW.supplier_payment_id IS NOT OLD.supplier_payment_id OR NEW.purchase_id IS NOT OLD.purchase_id OR NEW.cash_account_id IS NOT OLD.cash_account_id OR NEW.refund_date IS NOT OLD.refund_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.method IS NOT OLD.method OR NEW.reference_no IS NOT OLD.reference_no OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.approval_id IS NOT OLD.approval_id OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id OR NEW.replaces_id IS NOT OLD.replaces_id);
+  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.supplier_id IS NOT OLD.supplier_id OR NEW.supplier_credit_note_id IS NOT OLD.supplier_credit_note_id OR NEW.supplier_payment_id IS NOT OLD.supplier_payment_id OR NEW.purchase_id IS NOT OLD.purchase_id OR NEW.cash_account_id IS NOT OLD.cash_account_id OR NEW.refund_date IS NOT OLD.refund_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.method IS NOT OLD.method OR NEW.reference_no IS NOT OLD.reference_no OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.approval_id IS NOT OLD.approval_id OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id);
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
   WHERE OLD.status <> 'unsealed' AND NOT (OLD.status = 'posted' AND NEW.status = 'void') AND (NEW.voided_by IS NOT OLD.voided_by OR NEW.void_approval_id IS NOT OLD.void_approval_id OR NEW.voided_at IS NOT OLD.voided_at OR NEW.void_reason IS NOT OLD.void_reason);
+  SELECT RAISE(ABORT, 'correction_link_refused')
+  WHERE NEW.replaces_id IS NOT OLD.replaces_id AND NOT (
+      OLD.replaces_id IS NULL AND OLD.status = 'posted' AND NEW.status = 'posted' AND NEW.replaces_id <> NEW.id
+      AND EXISTS (SELECT 1 FROM supplier_refunds o WHERE o.id = NEW.replaces_id AND o.status = 'void')
+      AND NOT EXISTS (SELECT 1 FROM supplier_refunds o WHERE o.replaces_id = NEW.replaces_id));
 END;
 
 CREATE TRIGGER tr_supplier_refunds__replaces_void
@@ -1812,11 +1822,11 @@ BEGIN
   SELECT RAISE(ABORT, 'invalid_status_change')
   WHERE NOT (NEW.status = OLD.status OR (OLD.status = 'unsealed' AND NEW.status = 'posted') OR (OLD.status = 'posted' AND NEW.status = 'void'));
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
-  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.payment_date IS NOT OLD.payment_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.method IS NOT OLD.method OR NEW.reference_no IS NOT OLD.reference_no OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id OR NEW.replaces_id IS NOT OLD.replaces_id);
+  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.cash_account_id IS NOT OLD.cash_account_id OR NEW.payment_date IS NOT OLD.payment_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.method IS NOT OLD.method OR NEW.reference_no IS NOT OLD.reference_no OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id OR NEW.replaces_id IS NOT OLD.replaces_id);
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
   WHERE OLD.status <> 'unsealed' AND NOT (OLD.status = 'posted' AND NEW.status = 'void') AND (NEW.voided_by IS NOT OLD.voided_by OR NEW.void_approval_id IS NOT OLD.void_approval_id OR NEW.voided_at IS NOT OLD.voided_at OR NEW.void_reason IS NOT OLD.void_reason);
   SELECT RAISE(ABORT, 'invalid_cheque_change')
-  WHERE OLD.status <> 'unsealed' AND (NEW.cheque_state IS NOT OLD.cheque_state OR NEW.cheque_state_date IS NOT OLD.cheque_state_date OR NEW.cash_account_id IS NOT OLD.cash_account_id) AND NOT (OLD.status = 'posted' AND NEW.status = 'posted' AND OLD.cheque_state IS 'pending' AND NEW.cheque_state IN ('cleared', 'bounced') AND NEW.cheque_state_date IS NOT NULL);
+  WHERE OLD.status <> 'unsealed' AND (NEW.cheque_state IS NOT OLD.cheque_state OR NEW.cheque_state_date IS NOT OLD.cheque_state_date) AND NOT (OLD.status = 'posted' AND NEW.status = 'posted' AND OLD.cheque_state IS 'pending' AND NEW.cheque_state IN ('cleared', 'bounced') AND NEW.cheque_state_date IS NOT NULL);
 END;
 
 CREATE TRIGGER tr_expense_payments__replaces_void
@@ -1851,9 +1861,14 @@ BEGIN
   SELECT RAISE(ABORT, 'invalid_status_change')
   WHERE NOT (NEW.status = OLD.status OR (OLD.status = 'unsealed' AND NEW.status = 'posted') OR (OLD.status = 'posted' AND NEW.status = 'void'));
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
-  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.worker_id IS NOT OLD.worker_id OR NEW.entry_date IS NOT OLD.entry_date OR NEW.entry_type IS NOT OLD.entry_type OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.cash_account_id IS NOT OLD.cash_account_id OR NEW.expense_id IS NOT OLD.expense_id OR NEW.notes IS NOT OLD.notes OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id OR NEW.replaces_id IS NOT OLD.replaces_id);
+  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.worker_id IS NOT OLD.worker_id OR NEW.entry_date IS NOT OLD.entry_date OR NEW.entry_type IS NOT OLD.entry_type OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.cash_account_id IS NOT OLD.cash_account_id OR NEW.expense_id IS NOT OLD.expense_id OR NEW.notes IS NOT OLD.notes OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id);
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
   WHERE OLD.status <> 'unsealed' AND NOT (OLD.status = 'posted' AND NEW.status = 'void') AND (NEW.voided_by IS NOT OLD.voided_by OR NEW.void_approval_id IS NOT OLD.void_approval_id OR NEW.voided_at IS NOT OLD.voided_at OR NEW.void_reason IS NOT OLD.void_reason);
+  SELECT RAISE(ABORT, 'correction_link_refused')
+  WHERE NEW.replaces_id IS NOT OLD.replaces_id AND NOT (
+      OLD.replaces_id IS NULL AND OLD.status = 'posted' AND NEW.status = 'posted' AND NEW.replaces_id <> NEW.id
+      AND EXISTS (SELECT 1 FROM worker_advance_entries o WHERE o.id = NEW.replaces_id AND o.status = 'void')
+      AND NOT EXISTS (SELECT 1 FROM worker_advance_entries o WHERE o.replaces_id = NEW.replaces_id));
 END;
 
 CREATE TRIGGER tr_worker_advance_entries__replaces_void
@@ -1887,9 +1902,14 @@ BEGIN
   SELECT RAISE(ABORT, 'invalid_status_change')
   WHERE NOT (NEW.status = OLD.status OR (OLD.status = 'unsealed' AND NEW.status = 'posted') OR (OLD.status = 'posted' AND NEW.status = 'void'));
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
-  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.location_id IS NOT OLD.location_id OR NEW.doc_year IS NOT OLD.doc_year OR NEW.doc_seq IS NOT OLD.doc_seq OR NEW.doc_no IS NOT OLD.doc_no OR NEW.from_account_id IS NOT OLD.from_account_id OR NEW.to_account_id IS NOT OLD.to_account_id OR NEW.transfer_date IS NOT OLD.transfer_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.reference_no IS NOT OLD.reference_no OR NEW.notes IS NOT OLD.notes OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id OR NEW.replaces_id IS NOT OLD.replaces_id);
+  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.location_id IS NOT OLD.location_id OR NEW.doc_year IS NOT OLD.doc_year OR NEW.doc_seq IS NOT OLD.doc_seq OR NEW.doc_no IS NOT OLD.doc_no OR NEW.from_account_id IS NOT OLD.from_account_id OR NEW.to_account_id IS NOT OLD.to_account_id OR NEW.transfer_date IS NOT OLD.transfer_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.reference_no IS NOT OLD.reference_no OR NEW.notes IS NOT OLD.notes OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id);
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
   WHERE OLD.status <> 'unsealed' AND NOT (OLD.status = 'posted' AND NEW.status = 'void') AND (NEW.voided_by IS NOT OLD.voided_by OR NEW.void_approval_id IS NOT OLD.void_approval_id OR NEW.voided_at IS NOT OLD.voided_at OR NEW.void_reason IS NOT OLD.void_reason);
+  SELECT RAISE(ABORT, 'correction_link_refused')
+  WHERE NEW.replaces_id IS NOT OLD.replaces_id AND NOT (
+      OLD.replaces_id IS NULL AND OLD.status = 'posted' AND NEW.status = 'posted' AND NEW.replaces_id <> NEW.id
+      AND EXISTS (SELECT 1 FROM money_transfers o WHERE o.id = NEW.replaces_id AND o.status = 'void')
+      AND NOT EXISTS (SELECT 1 FROM money_transfers o WHERE o.replaces_id = NEW.replaces_id));
 END;
 
 CREATE TRIGGER tr_money_transfers__replaces_void
@@ -1923,9 +1943,14 @@ BEGIN
   SELECT RAISE(ABORT, 'invalid_status_change')
   WHERE NOT (NEW.status = OLD.status OR (OLD.status = 'unsealed' AND NEW.status = 'posted') OR (OLD.status = 'posted' AND NEW.status = 'void'));
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
-  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.cash_account_id IS NOT OLD.cash_account_id OR NEW.entry_type IS NOT OLD.entry_type OR NEW.loan_id IS NOT OLD.loan_id OR NEW.entry_date IS NOT OLD.entry_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.reason IS NOT OLD.reason OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.approval_id IS NOT OLD.approval_id OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id OR NEW.replaces_id IS NOT OLD.replaces_id);
+  WHERE OLD.status <> 'unsealed' AND (NEW.id IS NOT OLD.id OR NEW.cash_account_id IS NOT OLD.cash_account_id OR NEW.entry_type IS NOT OLD.entry_type OR NEW.loan_id IS NOT OLD.loan_id OR NEW.entry_date IS NOT OLD.entry_date OR NEW.amount_paisa IS NOT OLD.amount_paisa OR NEW.reason IS NOT OLD.reason OR NEW.idempotency_key IS NOT OLD.idempotency_key OR NEW.approval_id IS NOT OLD.approval_id OR NEW.created_by IS NOT OLD.created_by OR NEW.session_id IS NOT OLD.session_id);
   SELECT RAISE(ABORT, 'posted_row_is_frozen')
   WHERE OLD.status <> 'unsealed' AND NOT (OLD.status = 'posted' AND NEW.status = 'void') AND (NEW.voided_by IS NOT OLD.voided_by OR NEW.void_approval_id IS NOT OLD.void_approval_id OR NEW.voided_at IS NOT OLD.voided_at OR NEW.void_reason IS NOT OLD.void_reason);
+  SELECT RAISE(ABORT, 'correction_link_refused')
+  WHERE NEW.replaces_id IS NOT OLD.replaces_id AND NOT (
+      OLD.replaces_id IS NULL AND OLD.status = 'posted' AND NEW.status = 'posted' AND NEW.replaces_id <> NEW.id
+      AND EXISTS (SELECT 1 FROM money_entries o WHERE o.id = NEW.replaces_id AND o.status = 'void')
+      AND NOT EXISTS (SELECT 1 FROM money_entries o WHERE o.replaces_id = NEW.replaces_id));
 END;
 
 CREATE TRIGGER tr_money_entries__replaces_void

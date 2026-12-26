@@ -186,6 +186,29 @@ export async function setUp(database: D1Database) {
     add('expense_categories', { id: id('ec'), name: 'Fuel', is_production: 1, is_active: 1 }),
   );
   await run(...statements);
+  // Money can only be paid out of an account that holds it.
+  await run(
+    ...['cash-HO', 'cash-JC', 'cash-PH', 'cash-PL', 'bank'].map(
+      (a) => fund(a, 1_000_000_000_000_000).statement,
+    ),
+  );
+}
+
+export function fund(account: string, amount: number) {
+  const docId = key('fund');
+  return {
+    id: docId,
+    statement: add('money_entries', {
+      ...sealed(docId),
+      entry_type: 'opening_balance',
+      amount_paisa: amount,
+      entry_date: TODAY,
+      cash_account_id: id(account),
+      reason: 'opening balance',
+      created_by: id('owner'),
+      session_id: id('oses'),
+    }),
+  };
 }
 
 async function item(type: 'product' | 'raw_material') {

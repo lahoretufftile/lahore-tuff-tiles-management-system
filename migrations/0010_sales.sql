@@ -54,6 +54,25 @@ BEGIN
   WHERE NEW.sales_order_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sales_orders o WHERE o.id = NEW.sales_order_id AND o.customer_id = NEW.customer_id AND o.status <> 'cancelled');
   SELECT RAISE(ABORT, 'order_line_does_not_match')
   WHERE EXISTS (SELECT 1 FROM sale_items i JOIN sales_order_items o ON o.id = i.sales_order_item_id WHERE i.sale_id = NEW.id AND (o.sales_order_id IS NOT NEW.sales_order_id OR o.item_id <> i.item_id));
+  SELECT RAISE(ABORT, 'order_line_required')
+  WHERE NEW.sales_order_id IS NOT NULL AND EXISTS (SELECT 1 FROM sale_items WHERE sale_id = NEW.id AND sales_order_item_id IS NULL);
+  SELECT RAISE(ABORT, 'over_dispatch')
+  WHERE EXISTS (SELECT 1 FROM sales_order_items o
+      WHERE o.id IN (SELECT sales_order_item_id FROM sale_items WHERE sale_id = NEW.id)
+        AND o.base_qty_milli < (SELECT SUM(i.base_qty_milli) FROM sale_items i JOIN sales s ON s.id = i.sale_id
+          WHERE i.sales_order_item_id = o.id AND (s.status = 'posted' OR s.id = NEW.id)));
+  SELECT RAISE(ABORT, 'replacement_is_not_an_order_delivery')
+  WHERE NEW.replacement_for_return_id IS NOT NULL AND NEW.sales_order_id IS NOT NULL;
+  SELECT RAISE(ABORT, 'return_is_not_for_replacement')
+  WHERE EXISTS (SELECT 1 FROM sale_returns WHERE id = NEW.replacement_for_return_id AND settlement <> 'replacement');
+  SELECT RAISE(ABORT, 'correction_must_keep_the_return_link')
+  WHERE EXISTS (SELECT 1 FROM sales o WHERE o.id = NEW.replaces_id AND o.replacement_for_return_id IS NOT NULL AND o.replacement_for_return_id IS NOT NEW.replacement_for_return_id);
+  SELECT RAISE(ABORT, 'over_replacement')
+  WHERE NEW.replacement_for_return_id IS NOT NULL AND EXISTS (SELECT 1 FROM (SELECT DISTINCT item_id FROM sale_items WHERE sale_id = NEW.id) line WHERE
+      (SELECT SUM(i.base_qty_milli) FROM sale_items i JOIN sales s ON s.id = i.sale_id
+        WHERE s.replacement_for_return_id = NEW.replacement_for_return_id AND i.item_id = line.item_id AND (s.status = 'posted' OR s.id = NEW.id))
+      > (SELECT COALESCE(SUM(ri.base_qty_milli), 0) FROM sale_return_items ri JOIN sale_items sold ON sold.id = ri.sale_item_id
+        WHERE ri.sale_return_id = NEW.replacement_for_return_id AND sold.item_id = line.item_id));
   SELECT RAISE(ABORT, 'order_price_differs')
   WHERE NEW.replaces_id IS NULL AND EXISTS (SELECT 1 FROM sale_items i JOIN sales_order_items o ON o.id = i.sales_order_item_id WHERE i.sale_id = NEW.id AND i.entered_unit_id = o.unit_id AND i.unit_price_paisa <> o.unit_price_paisa);
   SELECT RAISE(ABORT, 'replacement_return_does_not_match')

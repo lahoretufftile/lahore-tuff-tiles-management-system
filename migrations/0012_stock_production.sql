@@ -94,10 +94,53 @@ BEGIN
   WHERE EXISTS (SELECT 1 FROM production_batches WHERE recipe_id = NEW.recipe_id);
 END;
 
+CREATE TRIGGER tr_recipes__frozen_after_use
+BEFORE UPDATE OF product_id, version, batch_output_milli, created_by ON recipes
+BEGIN
+  SELECT RAISE(ABORT, 'recipe_already_used_make_a_new_version')
+  WHERE (NEW.product_id <> OLD.product_id OR NEW.version <> OLD.version OR NEW.batch_output_milli <> OLD.batch_output_milli OR NEW.created_by <> OLD.created_by) AND EXISTS (SELECT 1 FROM production_batches WHERE recipe_id = OLD.id);
+END;
+
+CREATE TRIGGER tr_recipe_items__listed_once_insert
+BEFORE INSERT ON recipe_items
+BEGIN
+  SELECT RAISE(ABORT, 'material_listed_twice_in_recipe')
+  WHERE EXISTS (SELECT 1 FROM recipe_items WHERE recipe_id = NEW.recipe_id AND raw_material_id = NEW.raw_material_id AND id <> NEW.id);
+END;
+
+CREATE TRIGGER tr_recipe_items__listed_once_update
+BEFORE UPDATE ON recipe_items
+BEGIN
+  SELECT RAISE(ABORT, 'material_listed_twice_in_recipe')
+  WHERE EXISTS (SELECT 1 FROM recipe_items WHERE recipe_id = NEW.recipe_id AND raw_material_id = NEW.raw_material_id AND id <> NEW.id);
+END;
+
+-- Actual against recipe consumption of posted batches. Reported, never blocked.
+CREATE VIEW v_production_variance AS
+SELECT b.id AS batch_id, b.doc_no, b.batch_date, b.location_id, b.product_id, b.recipe_id,
+  u.raw_material_id, SUM(u.expected_qty_milli) AS expected_qty_milli,
+  SUM(u.actual_qty_milli) AS actual_qty_milli, SUM(u.wasted_qty_milli) AS wasted_qty_milli,
+  SUM(u.actual_qty_milli) - SUM(u.expected_qty_milli) AS variance_qty_milli
+FROM production_batches b JOIN production_material_usage u ON u.batch_id = b.id
+WHERE b.status = 'posted'
+GROUP BY b.id, u.raw_material_id;
+
+
 CREATE TRIGGER tr_production_batches__seal_checks
 BEFORE UPDATE OF status ON production_batches
 WHEN OLD.status = 'unsealed' AND NEW.status = 'posted'
 BEGIN
+  SELECT RAISE(ABORT, 'recipe_not_active')
+  WHERE EXISTS (SELECT 1 FROM recipes WHERE id = NEW.recipe_id AND is_active = 0);
+  SELECT RAISE(ABORT, 'each_recipe_material_needs_one_line')
+  WHERE EXISTS (SELECT 1 FROM recipe_items ri WHERE ri.recipe_id = NEW.recipe_id AND (SELECT COUNT(*) FROM production_material_usage u WHERE u.batch_id = NEW.id AND u.raw_material_id = ri.raw_material_id) <> 1);
+  SELECT RAISE(ABORT, 'amount_too_large')
+  WHERE EXISTS (SELECT 1 FROM recipe_items ri WHERE ri.recipe_id = NEW.recipe_id AND 1.0 * ri.qty_per_batch_milli * (NEW.good_qty_milli + NEW.damaged_qty_milli) > 4.0e18);
+  SELECT RAISE(ABORT, 'expected_quantity_mismatch')
+  WHERE EXISTS (SELECT 1 FROM production_material_usage u WHERE u.batch_id = NEW.id AND u.expected_qty_milli <> COALESCE(
+      (SELECT (2 * ri.qty_per_batch_milli * (NEW.good_qty_milli + NEW.damaged_qty_milli) + r.batch_output_milli) / (2 * r.batch_output_milli)
+       FROM recipe_items ri JOIN recipes r ON r.id = ri.recipe_id
+       WHERE ri.recipe_id = NEW.recipe_id AND ri.raw_material_id = u.raw_material_id), 0));
   SELECT RAISE(ABORT, 'location_cannot_produce')
   WHERE NOT EXISTS (SELECT 1 FROM locations l WHERE l.id = NEW.location_id AND l.can_produce = 1 AND l.can_hold_stock = 1);
   SELECT RAISE(ABORT, 'recipe_of_another_product')

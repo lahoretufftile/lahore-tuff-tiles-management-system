@@ -65,14 +65,17 @@ trigger set aside, because the three-day window forbids back-dating.
 
 | 200-line document         | Queries | Rows read | Rows written |
 | ------------------------- | ------- | --------- | ------------ |
-| Invoice                   | 3       | 7,227     | 4,812        |
+| Invoice                   | 3       | 7,429     | 4,812        |
+| Order invoice             | 3       | 9,029     | 4,812        |
+| Replacement invoice       | 3       | 8,836     | 4,812        |
 | Return                    | 3       | 9,083     | 4,027        |
-| Invoice correction        | 5       | 219,782   | 7,815        |
+| Invoice correction        | 5       | 219,985   | 7,815        |
 | Purchase                  | 4       | 4,405     | 2,006        |
 | Goods receipt             | 3       | 172,820   | 4,211        |
 | Stock adjustment (reduce) | 3       | 6,623     | 4,010        |
 
 These counts leave out the audit row and any reads the application makes first. Returns and corrections read
-every corrected invoice line in history (`v_sale_line_chain`), so their cost grows over time.
+every corrected invoice line in history (`v_sale_line_chain`), and the cash balance check reads every cash row of
+the account, so these costs grow over time.
 
 Not proven: hosted D1 behaviour, including its handling of trigger statements and its limits.
