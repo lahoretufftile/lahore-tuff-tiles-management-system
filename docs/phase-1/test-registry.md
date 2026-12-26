@@ -1,5 +1,7 @@
 # Test registry and reconciliation results (Phase 1 prototypes)
 
+> **Historical: evidence about the superseded 45-table design.** Kept unchanged below. It does not test or prove anything about the 61-table draft of 24 December 2026. Table and column references are to [superseded/tables.md](superseded/tables.md).
+
 **Starting commit for this registry:** `e53e408d41f3dc2d0f27ad3b1f993f29808ed2c4`. Regenerated in the final correction pass.
 
 > **Evidence status.** Everything below is **SQLite evidence only**: scratch Python `sqlite3` scripts (SQLite 3.53.1), reduced schemas, a D1-style batch emulated with `BEGIN IMMEDIATE ... COMMIT`, foreign keys on. The scripts are **not in the repository** (no SQL, no code was added). Nothing has run on Cloudflare D1; checklist items D-1 to D-17 and R-1 are unverified; the complete 45-table design has never been run as one schema; SQLite concurrency experiments do not establish D1 concurrency behaviour.

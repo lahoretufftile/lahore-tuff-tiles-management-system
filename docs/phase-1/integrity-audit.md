@@ -1,5 +1,7 @@
 # Financial and inventory integrity audit (third and final correction pass for PR #2)
 
+> **Historical: evidence about the superseded 45-table design.** Kept unchanged below. It does not test or prove anything about the 61-table draft of 24 December 2026. Table and column references are to [superseded/tables.md](superseded/tables.md).
+
 **PROPOSAL — documentation only.** Nothing in this repository is a table, a trigger or a migration. Every
 "mechanism" below is a **specified** mechanism, and each row says how far it has been checked. Nothing has
 been run on Cloudflare D1.

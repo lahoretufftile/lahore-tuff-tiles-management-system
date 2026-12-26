@@ -1,5 +1,7 @@
 # Atomicity demonstration (three throwaway prototypes)
 
+> **Historical: evidence about the superseded 45-table design.** Kept unchanged below. It does not test or prove anything about the 61-table draft of 24 December 2026. Table and column references are to [superseded/tables.md](superseded/tables.md).
+
 **PROPOSAL — evidence, not implementation.** This appendix shows that the posting design in
 [workflows.md §1](workflows.md#1-atomic-posting-pattern-d1) prevents partial posting **when every invariant
 is enforced inside the batch**, and shows what goes wrong when it is not.

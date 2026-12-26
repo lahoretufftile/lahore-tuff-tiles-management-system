@@ -1,5 +1,10 @@
 # Rounding rules and test vectors
 
+> **Approved since (X-103, X-107):** invoice lines and discount shares round to whole rupees, half up, which replaces the
+> to-the-paisa result of R1 for them. No vectors exist for this yet.
+>
+> **Note (24 December 2026):** the unit-conversion vectors still apply. Line amounts and return credits now round to whole rupees (X-103, X-110), so the R1 and R3 vectors below are history. Invoice-discount sharing, return credit on net value and weighted average cost are new and have **no vectors yet**.
+
 **PROPOSAL — documentation only.** Nothing here is application code. The scripts that produced the results
 below were scratch files outside the repository and are not committed.
 
