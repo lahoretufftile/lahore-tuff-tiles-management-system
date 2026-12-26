@@ -326,10 +326,7 @@ describe('payments, refunds and paisa (X-122 to X-124)', () => {
       w.supplierPayment(sup, 100, { method: 'cash', account: 'bank' }).statement,
     );
     await w.refused(wrong, w.supplierPayment(sup, 100, { account: 'cash-HO' }).statement);
-    await w.refused(
-      wrong,
-      w.supplierPayment(sup, 100, { method: 'cheque', account: 'cash-HO' }).statement,
-    );
+
     await w.refused(
       'supplier_payment_needs_head_office_account',
       w.supplierPayment(sup, 100, { method: 'cash', account: 'cash-JC' }).statement,
@@ -1876,6 +1873,96 @@ describe('checklist gaps', () => {
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(await w.due(s.id)).toBe(0);
+  });
+});
+
+describe('cheques use a Head Office bank account (X-125)', () => {
+  const code = 'cheque_needs_head_office_bank_account';
+  const cheque = { method: 'cheque' };
+
+  /** Each kind of outgoing cheque, drawn on the given account. */
+  async function cheques() {
+    const sup = await w.supplier();
+    const cust = await w.customer();
+    const held = await w.payment(cust, 10_050);
+    await w.run(held.statement);
+    const bill = w.expense(10_050, [['PH', 10_050]]);
+    await run(bill);
+    return {
+      supplier: (account: string) => {
+        const d = w.supplierPayment(sup, 10_050, { ...cheque, account });
+        return { id: d.id, table: 'supplier_payments', statements: [d.statement] };
+      },
+      expense: (account: string) => ({
+        ...w.expensePayment(10_050, [[bill.id, 10_050]], { ...cheque, account }),
+        table: 'expense_payments',
+      }),
+      refund: (account: string) => {
+        const d = w.refund(held.id, cust, 10_050, { ...cheque, account });
+        return { id: d.id, table: 'customer_refunds', statements: [d.statement] };
+      },
+    };
+  }
+
+  it('refuses every cash account for all three kinds of cheque', async () => {
+    const make = await cheques();
+    for (const kind of [make.supplier, make.expense, make.refund]) {
+      for (const account of ['cash-HO', 'cash-JC', 'cash-PH', 'cash-PL']) {
+        await w.refused(code, ...kind(account).statements);
+      }
+    }
+  });
+
+  it('refuses a bank account outside Head Office, even if one existed', async () => {
+    const make = await cheques();
+    const unitBank = () =>
+      w.add('cash_accounts', {
+        id: id('bank-PH'),
+        location_id: id('PH'),
+        name: 'PH bank',
+        account_type: 'bank',
+        is_active: 1,
+      });
+    await w.refused('bank_account_only_at_head_office', unitBank());
+    // Set that rule aside inside a batch that fails, to prove the cheque rule holds on its own.
+    const name = 'tr_cash_accounts__rules_insert';
+    const { sql } = await w.get<{ sql: string }>(
+      'SELECT sql FROM sqlite_master WHERE name = ?',
+      name,
+    );
+    for (const kind of [make.supplier, make.expense, make.refund]) {
+      await w.refused(
+        code,
+        w.q(`DROP TRIGGER ${name}`),
+        unitBank(),
+        w.q(sql),
+        ...kind('bank-PH').statements,
+      );
+    }
+    expect(await w.val('SELECT COUNT(*) FROM cash_accounts WHERE id = ?', id('bank-PH'))).toBe(0);
+  });
+
+  it('accepts the Head Office bank, for another location too, and keeps it at clearing', async () => {
+    const make = await cheques();
+    for (const kind of [make.supplier, make.expense, make.refund]) {
+      const doc = kind('bank');
+      await run(doc);
+      await w.refused(
+        code,
+        w.q(
+          `UPDATE ${doc.table} SET cheque_state = 'cleared', cheque_state_date = ?, cash_account_id = ? WHERE id = ?`,
+          w.TODAY,
+          id('cash-HO'),
+          doc.id,
+        ),
+      );
+      await w.run(w.clearCheque(doc.table, doc.id, 'cleared'));
+    }
+  });
+
+  it('still refuses a customer paying by cheque', async () => {
+    const paid = await w.payment(await w.customer(), 100, { method: 'cheque' });
+    await expect(w.run(paid.statement)).rejects.toThrow(/ck_customer_payments__/);
   });
 });
 

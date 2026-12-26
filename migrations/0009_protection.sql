@@ -2296,82 +2296,124 @@ CREATE TRIGGER tr_customer_payments__account_type_insert
 BEFORE INSERT ON customer_payments
 BEGIN
   SELECT RAISE(ABORT, 'account_type_does_not_match_method')
-  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer', 'cheque') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
+  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
 END;
 
 CREATE TRIGGER tr_customer_payments__account_type_update
 BEFORE UPDATE OF cash_account_id, method ON customer_payments
 BEGIN
   SELECT RAISE(ABORT, 'account_type_does_not_match_method')
-  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer', 'cheque') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
+  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
 END;
 
 CREATE TRIGGER tr_customer_refunds__account_type_insert
 BEFORE INSERT ON customer_refunds
 BEGIN
   SELECT RAISE(ABORT, 'account_type_does_not_match_method')
-  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer', 'cheque') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
+  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
 END;
 
 CREATE TRIGGER tr_customer_refunds__account_type_update
 BEFORE UPDATE OF cash_account_id, method ON customer_refunds
 BEGIN
   SELECT RAISE(ABORT, 'account_type_does_not_match_method')
-  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer', 'cheque') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
+  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
 END;
 
 CREATE TRIGGER tr_supplier_payments__account_type_insert
 BEFORE INSERT ON supplier_payments
 BEGIN
   SELECT RAISE(ABORT, 'account_type_does_not_match_method')
-  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer', 'cheque') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
+  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
 END;
 
 CREATE TRIGGER tr_supplier_payments__account_type_update
 BEFORE UPDATE OF cash_account_id, method ON supplier_payments
 BEGIN
   SELECT RAISE(ABORT, 'account_type_does_not_match_method')
-  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer', 'cheque') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
+  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
 END;
 
 CREATE TRIGGER tr_supplier_refunds__account_type_insert
 BEFORE INSERT ON supplier_refunds
 BEGIN
   SELECT RAISE(ABORT, 'account_type_does_not_match_method')
-  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer', 'cheque') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
+  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
 END;
 
 CREATE TRIGGER tr_supplier_refunds__account_type_update
 BEFORE UPDATE OF cash_account_id, method ON supplier_refunds
 BEGIN
   SELECT RAISE(ABORT, 'account_type_does_not_match_method')
-  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer', 'cheque') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
+  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
 END;
 
 CREATE TRIGGER tr_expense_payments__account_type_insert
 BEFORE INSERT ON expense_payments
 BEGIN
   SELECT RAISE(ABORT, 'account_type_does_not_match_method')
-  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer', 'cheque') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
+  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
 END;
 
 CREATE TRIGGER tr_expense_payments__account_type_update
 BEFORE UPDATE OF cash_account_id, method ON expense_payments
 BEGIN
   SELECT RAISE(ABORT, 'account_type_does_not_match_method')
-  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer', 'cheque') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
+  WHERE NEW.cash_account_id IS NOT NULL AND NEW.method IN ('cash', 'bank_transfer') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = CASE NEW.method WHEN 'cash' THEN 'cash' ELSE 'bank' END);
+END;
+
+CREATE TRIGGER tr_customer_refunds__cheque_account_insert
+BEFORE INSERT ON customer_refunds
+BEGIN
+  SELECT RAISE(ABORT, 'cheque_needs_head_office_bank_account')
+  WHERE NEW.method = 'cheque' AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = 'bank' AND a.location_id = (SELECT id FROM locations WHERE code = 'HO'));
+END;
+
+CREATE TRIGGER tr_customer_refunds__cheque_account_update
+BEFORE UPDATE OF cash_account_id, method ON customer_refunds
+BEGIN
+  SELECT RAISE(ABORT, 'cheque_needs_head_office_bank_account')
+  WHERE NEW.method = 'cheque' AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = 'bank' AND a.location_id = (SELECT id FROM locations WHERE code = 'HO'));
+END;
+
+CREATE TRIGGER tr_supplier_payments__cheque_account_insert
+BEFORE INSERT ON supplier_payments
+BEGIN
+  SELECT RAISE(ABORT, 'cheque_needs_head_office_bank_account')
+  WHERE NEW.method = 'cheque' AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = 'bank' AND a.location_id = (SELECT id FROM locations WHERE code = 'HO'));
+END;
+
+CREATE TRIGGER tr_supplier_payments__cheque_account_update
+BEFORE UPDATE OF cash_account_id, method ON supplier_payments
+BEGIN
+  SELECT RAISE(ABORT, 'cheque_needs_head_office_bank_account')
+  WHERE NEW.method = 'cheque' AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = 'bank' AND a.location_id = (SELECT id FROM locations WHERE code = 'HO'));
+END;
+
+CREATE TRIGGER tr_expense_payments__cheque_account_insert
+BEFORE INSERT ON expense_payments
+BEGIN
+  SELECT RAISE(ABORT, 'cheque_needs_head_office_bank_account')
+  WHERE NEW.method = 'cheque' AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = 'bank' AND a.location_id = (SELECT id FROM locations WHERE code = 'HO'));
+END;
+
+CREATE TRIGGER tr_expense_payments__cheque_account_update
+BEFORE UPDATE OF cash_account_id, method ON expense_payments
+BEGIN
+  SELECT RAISE(ABORT, 'cheque_needs_head_office_bank_account')
+  WHERE NEW.method = 'cheque' AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.account_type = 'bank' AND a.location_id = (SELECT id FROM locations WHERE code = 'HO'));
 END;
 
 CREATE TRIGGER tr_supplier_payments__ho_account_insert
 BEFORE INSERT ON supplier_payments
 BEGIN
   SELECT RAISE(ABORT, 'supplier_payment_needs_head_office_account')
-  WHERE NEW.method <> 'opening_advance' AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.location_id = (SELECT id FROM locations WHERE code = 'HO'));
+  WHERE NEW.method NOT IN ('opening_advance', 'cheque') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.location_id = (SELECT id FROM locations WHERE code = 'HO'));
 END;
 
 CREATE TRIGGER tr_supplier_payments__ho_account_update
 BEFORE UPDATE OF cash_account_id ON supplier_payments
 BEGIN
   SELECT RAISE(ABORT, 'supplier_payment_needs_head_office_account')
-  WHERE NEW.method <> 'opening_advance' AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.location_id = (SELECT id FROM locations WHERE code = 'HO'));
+  WHERE NEW.method NOT IN ('opening_advance', 'cheque') AND NOT EXISTS (SELECT 1 FROM cash_accounts a WHERE a.id = NEW.cash_account_id AND a.location_id = (SELECT id FROM locations WHERE code = 'HO'));
 END;
