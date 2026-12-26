@@ -6,8 +6,9 @@
   "description": "Cloudflare Worker API (Hono). Not deployed in Phase 0.",
   "scripts": {
     "dev": "wrangler dev",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc -p tsconfig.test.json",
+    "test": "vitest run",
+    "test:db": "vitest run -c vitest.d1.config.ts"
   },
   "dependencies": {
     "@ltt/shared": "*",
@@ -15,6 +16,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/node": "^22.20.8",
     "vitest": "^5.1.2",
     "wrangler": "^4.176.0"
   }
