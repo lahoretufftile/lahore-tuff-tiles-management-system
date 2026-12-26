@@ -3,8 +3,8 @@
 **Status: design approved by the owner on 26 December 2026.** This folder is documentation only. No schema, migrations,
 database, application code or Cloudflare resources exist for it. Nothing of the design is implemented.
 
-Phase 2 Stage B adds the 61 tables as migrations in `/migrations`, tested on a local D1 emulator only. Triggers
-are not written yet, and no hosted database exists.
+Phase 2 Stage B adds the 61 tables and Stage C the triggers, as migrations in `/migrations`, tested on a
+local D1 emulator only. No hosted database exists and nothing is deployed.
 
 The design has **61 tables** and replaces the 45-table design, which is kept in [superseded/](superseded/).
 Nothing in the design has been run anywhere; the older SQLite prototypes do not apply to it.

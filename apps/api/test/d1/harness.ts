@@ -1,5 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -18,10 +26,27 @@ export interface LocalD1 {
   dispose: () => Promise<void>;
 }
 
+/** A copy of a config that only sees the migrations numbered up to `upTo`. */
+function partialConfig(configPath: string, upTo: number, folder: string): string {
+  const toml = readFileSync(configPath, 'utf8');
+  const source = join(dirname(configPath), /migrations_dir = "(.+)"/.exec(toml)![1]!);
+  const target = join(folder, 'migrations');
+  mkdirSync(target);
+  for (const file of readdirSync(source)) {
+    if (file.endsWith('.sql') && Number(file.slice(0, 4)) <= upTo) {
+      copyFileSync(join(source, file), join(target, file));
+    }
+  }
+  const copy = join(folder, 'wrangler.toml');
+  writeFileSync(copy, toml.replace(/migrations_dir = ".+"/, 'migrations_dir = "migrations"'));
+  return copy;
+}
+
 /** A fresh local D1 database in a temporary folder. Nothing here talks to Cloudflare. */
-export async function createLocalD1(config = 'wrangler.toml'): Promise<LocalD1> {
-  const configPath = join(here, config);
+export async function createLocalD1(config = 'wrangler.toml', upTo?: number): Promise<LocalD1> {
   const state = mkdtempSync(join(tmpdir(), 'ltt-d1-'));
+  const configPath =
+    upTo === undefined ? join(here, config) : partialConfig(join(here, config), upTo, state);
   const migrate = () =>
     execFileSync(
       process.execPath,
