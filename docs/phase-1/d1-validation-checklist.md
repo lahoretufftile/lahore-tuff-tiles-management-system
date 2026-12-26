@@ -45,3 +45,15 @@ remain not run**, and nothing has run on hosted D1.
    rounds to 10099 paisa instead of 10000.
 2. The emulator refused 101 bound parameters but accepted 60 statements in one batch. The hosted free plan allows
    50 queries per Worker invocation, so that limit is not tested here.
+
+## Stage B schema checks (26 December 2026, local emulator only)
+
+| Check                                                                                  | Local result |
+| -------------------------------------------------------------------------------------- | ------------ |
+| 61 STRICT tables; columns match tables.md; 241 foreign keys, all restricting deletion  | pass         |
+| Every foreign key refuses a missing target and deletion of a referenced row            | pass         |
+| Every named CHECK and every unique index refuses bad data                              | pass         |
+| 200-line invoice, purchase and receipt, each one batch of 4 or 5 queries               | pass         |
+| Trigger-based rules: ledgers, balances, numbering order, no edit or delete, row limits | not built    |
+
+N-1 passes locally. N-2 to N-13 need the Stage C triggers.
