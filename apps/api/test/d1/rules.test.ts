@@ -1,7 +1,7 @@
 /** Trigger scenarios and refusals: all migrations (0001 to 0014) applied. */
 import { readdirSync, readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { approvedRules } from './approved';
+import { approvedRules, ownerRecordChecks } from './approved';
 import { id } from './fixture';
 import { createLocalD1, type LocalD1 } from './harness';
 import * as w from './world';
@@ -2031,6 +2031,7 @@ describe('cheques use a Head Office bank account (X-125)', () => {
 });
 
 approvedRules();
+ownerRecordChecks();
 
 describe('coverage', () => {
   it('has raised every refusal code written in the trigger migrations', () => {

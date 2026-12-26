@@ -565,6 +565,37 @@ export function approvedRules() {
         ...(await batch(r, 1_000, 0, [[mat, 100, 100]])).statements,
       );
       await run(await batch({ id: next, tile: r.tile }, 1_000, 0, [[mat, 120, 120]]));
+      await expect(
+        w.run(w.q('UPDATE recipes SET is_active = 1 WHERE id = ?', r.id)),
+      ).rejects.toThrow(/UNIQUE constraint failed/);
+      expect(
+        await w.all(
+          'SELECT version, is_active AS active, batch_output_milli AS output FROM recipes WHERE product_id = ? ORDER BY version',
+          r.tile,
+        ),
+      ).toEqual([
+        { version: 1, active: 0, output: 1_000 },
+        { version: 2, active: 1, output: 1_000 },
+      ]);
+      expect(
+        await w.all(
+          'SELECT recipe_id AS recipe FROM production_batches WHERE product_id = ? ORDER BY doc_seq',
+          r.tile,
+        ),
+      ).toEqual([{ recipe: r.id }, { recipe: next }]);
+      await w.refused(
+        'posted_row_is_frozen',
+        w.q('UPDATE production_batches SET recipe_id = ? WHERE recipe_id = ?', next, r.id),
+      );
+      await w.refused(
+        'recipe_already_used_make_a_new_version',
+        w.add('recipe_items', {
+          id: w.key('ri'),
+          recipe_id: r.id,
+          raw_material_id: await w.material(),
+          qty_per_batch_milli: 1,
+        }),
+      );
     });
   });
 
@@ -799,6 +830,165 @@ export function approvedRules() {
     it('lets only one of two replacements for the same goods post', async () => {
       const x = await returned();
       expect(await settled(run(await x.send(4_000, 'JC')), run(await x.send(4_000, 'PH')))).toBe(1);
+    });
+  });
+}
+
+// ---- Owner-requested record checks: audit trail and customer balance ----
+/** Unpaid dues less unused money and credit (workflows section 3). */
+const owes = (cust: string) =>
+  w.val(
+    `SELECT COALESCE((SELECT SUM(total_paisa + return_adjustment_paisa) FROM sales WHERE customer_id = ?1 AND status = 'posted'), 0)
+       - COALESCE((SELECT SUM(a.amount_paisa) FROM payment_allocations a JOIN sales s ON s.id = a.sale_id
+           WHERE s.customer_id = ?1 AND s.status = 'posted' AND a.status = 'active'), 0)
+       - COALESCE((SELECT SUM(unallocated_paisa) FROM customer_payments WHERE customer_id = ?1 AND status = 'posted'), 0)`,
+    cust,
+  );
+/** Every cash row of a receipt, oldest amount first, with the row each one reverses. */
+const cashRows = (payment: string) =>
+  w.all<{ id: string; amount: number; reverses: string | null }>(
+    `SELECT id, amount_paisa AS amount, reverses_transaction_id AS reverses
+       FROM cash_transactions WHERE customer_payment_id = ? ORDER BY amount_paisa DESC`,
+    payment,
+  );
+const record = (payment: string) =>
+  w.get(
+    `SELECT status, amount_paisa AS amount, doc_no IS NOT NULL AS numbered, voided_by IS NOT NULL AS voided_by,
+            voided_at IS NOT NULL AS voided_at, void_reason IS NOT NULL AS reason, replaces_id AS replaces
+       FROM customer_payments WHERE id = ?`,
+    payment,
+  );
+const posted = (amount: number, replaces: string | null = null) => ({
+  status: 'posted',
+  amount,
+  numbered: 1,
+  voided_by: 0,
+  voided_at: 0,
+  reason: 0,
+  replaces,
+});
+const voided = (amount: number) => ({
+  status: 'void',
+  amount,
+  numbered: 1,
+  voided_by: 1,
+  voided_at: 1,
+  reason: 1,
+  replaces: null,
+});
+/** A customer with one delivery invoice from JC. */
+async function invoiced(cust: string, qty: number, price: number) {
+  const tile = await w.product();
+  await w.stock('JC', tile, 100_000);
+  const sale = await w.sale({ customer: cust, lines: [{ item: tile, qty, price }] });
+  await run(sale);
+  return sale;
+}
+
+export function ownerRecordChecks() {
+  describe('receipt corrections and exchanges keep the records and the customer balance', () => {
+    it('voids a duplicate Rs 800 receipt and leaves the good one untouched', async () => {
+      const box = await account(0, 'cash', 'JC');
+      const cust = await w.customer();
+      const sold = await invoiced(cust, 1_000, 80_000);
+      const good = await w.payment(cust, 80_000, { account: box });
+      await w.run(good.statement, w.allocate(good.id, sold.id, 80_000));
+      const duplicate = await w.payment(cust, 80_000, { account: box });
+      await w.run(duplicate.statement);
+      expect(await owes(cust)).toBe(-80_000);
+      const goodRows = await cashRows(good.id);
+
+      await w.run(w.voidDoc('customer_payments', duplicate.id));
+
+      expect(await record(good.id)).toEqual(posted(80_000));
+      expect(await record(duplicate.id)).toEqual(voided(80_000));
+      expect(await cashRows(good.id)).toEqual(goodRows);
+      const [entry_, reversal] = await cashRows(duplicate.id);
+      expect([entry_!.amount, reversal!.amount]).toEqual([80_000, -80_000]);
+      expect(reversal!.reverses).toBe(entry_!.id);
+      expect(await inAccount(box)).toBe(80_000);
+      expect(await w.unused('customer_payments', duplicate.id)).toBe(0);
+      expect(await w.due(sold.id)).toBe(0);
+      expect(await owes(cust)).toBe(0);
+    });
+
+    it('corrects Rs 800 entered when Rs 500 was received', async () => {
+      const box = await account(0, 'cash', 'JC');
+      const cust = await w.customer();
+      const sold = await invoiced(cust, 1_000, 80_000);
+      const wrong = await w.payment(cust, 80_000, { account: box });
+      await w.run(wrong.statement, w.allocate(wrong.id, sold.id, 80_000));
+      expect(await owes(cust)).toBe(0);
+      const right = await w.payment(cust, 50_000, { account: box });
+
+      await w.run(
+        right.statement,
+        w.reverse('payment_allocations', 'customer_payment_id', wrong.id),
+        w.voidDoc('customer_payments', wrong.id),
+        w.q('UPDATE customer_payments SET replaces_id = ? WHERE id = ?', wrong.id, right.id),
+        w.allocate(right.id, sold.id, 50_000),
+      );
+
+      expect(await record(wrong.id)).toEqual(voided(80_000));
+      expect(await record(right.id)).toEqual(posted(50_000, wrong.id));
+      const [entry_, reversal] = await cashRows(wrong.id);
+      expect([entry_!.amount, reversal!.amount]).toEqual([80_000, -80_000]);
+      expect(reversal!.reverses).toBe(entry_!.id);
+      expect((await cashRows(right.id)).map((r) => r.amount)).toEqual([50_000]);
+      expect(await inAccount(box)).toBe(50_000);
+      const allocations = await w.all(
+        'SELECT amount_paisa AS amount, status FROM payment_allocations WHERE sale_id = ? ORDER BY amount_paisa DESC',
+        sold.id,
+      );
+      expect(allocations).toEqual([
+        { amount: 80_000, status: 'reversed' },
+        { amount: 50_000, status: 'active' },
+      ]);
+      expect(await w.due(sold.id)).toBe(30_000);
+      expect(await owes(cust)).toBe(30_000);
+    });
+
+    it('exchanges returned goods for a different product through a separate invoice', async () => {
+      const box = await account(0, 'cash', 'JC');
+      const cust = await w.customer();
+      const sold = await invoiced(cust, 10_000, 10_000);
+      const paid = await w.payment(cust, 100_000, { account: box });
+      await w.run(paid.statement, w.allocate(paid.id, sold.id, 100_000));
+      const back = await w.saleReturn({
+        sale: sold.id,
+        customer: cust,
+        settlement: 'credit',
+        lines: [{ line: sold.lineIds[0]!, qty: 4_000 }],
+      });
+      await run(back);
+      expect(await owes(cust)).toBe(-40_000);
+      const credit = await w.get<{ id: string }>(
+        'SELECT id FROM customer_payments WHERE sale_return_id = ?',
+        back.id,
+      );
+      const other = await invoiced(cust, 5_000, 10_000);
+      await w.run(w.allocate(credit.id, other.id, 40_000));
+
+      expect(await w.due(other.id)).toBe(10_000);
+      expect(await owes(cust)).toBe(10_000);
+      expect(await w.unused('customer_payments', credit.id)).toBe(0);
+      expect(await inAccount(box)).toBe(100_000);
+      expect(await record(paid.id)).toEqual(posted(100_000));
+      const originals = await w.all(
+        'SELECT status, total_paisa AS total FROM sales WHERE id IN (?, ?) ORDER BY total_paisa DESC',
+        sold.id,
+        other.id,
+      );
+      expect(originals).toEqual([
+        { status: 'posted', total: 100_000 },
+        { status: 'posted', total: 50_000 },
+      ]);
+      expect(
+        await w.val(
+          "SELECT COUNT(*) FROM sale_returns WHERE id = ? AND status = 'posted'",
+          back.id,
+        ),
+      ).toBe(1);
     });
   });
 }

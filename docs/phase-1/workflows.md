@@ -130,6 +130,8 @@ return credit, applied first to the unpaid part of the same invoice.
 - The original invoice is not changed. A line cannot be returned more than it was sold.
 - Credit uses the line's net value after discounts. **Proposed:** the delivery charge is not credited.
 - A replacement is a new invoice linked to the return, paid from the return credit (X-102).
+- An exchange for a different product is a Credit return; the new product is sold on a separate invoice paid from
+  the credit.
 - Replacement goods (X-128) need a return settled as Replacement. Per product, the posted replacement invoices
   never exceed the returned quantity. They do not count against the order. A return with a posted replacement
   cannot be cancelled until that invoice is.
