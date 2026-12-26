@@ -1,6 +1,6 @@
 # Tables, columns and relationships
 
-**Design approved by the owner on 26 December 2026. Items marked Proposed are not approved.** Tables, constraints and indexes are in `/migrations` (local tests only). Triggers and a hosted database do not exist.
+**Design approved by the owner on 26 December 2026. Items marked Proposed are not approved.** Tables, constraints, indexes and triggers are in `/migrations` (local tests only). A hosted database does not exist.
 This replaces the 45-table design, which is kept in [superseded/tables.md](superseded/tables.md).
 
 The design has **61 tables**. Nothing in it has been run, on Cloudflare D1 or on SQLite. The older SQLite

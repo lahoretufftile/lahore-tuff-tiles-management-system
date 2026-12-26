@@ -1,6 +1,6 @@
 /**
  * Stage B schema checks against the LOCAL D1 emulator, using the real migrations.
- * Triggers do not exist yet, so only tables, constraints and indexes are tested here.
+ * Only migrations 0001 to 0008 are applied: tables, constraints and indexes without triggers.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -13,7 +13,7 @@ import { createLocalD1, type LocalD1 } from './harness';
 const root = join(dirname(fileURLToPath(import.meta.url)), '../../../..');
 const migrationDir = join(root, 'migrations');
 const migrations = readdirSync(migrationDir)
-  .filter((f) => f.endsWith('.sql'))
+  .filter((f) => f.endsWith('.sql') && Number(f.slice(0, 4)) <= 8)
   .sort()
   .map((file) => ({ file, sql: readFileSync(join(migrationDir, file), 'utf8') }));
 const allSql = migrations.map((m) => m.sql).join('\n');
@@ -76,7 +76,7 @@ interface ForeignKey {
 const foreignKeys: (ForeignKey & { child: string })[] = [];
 
 beforeAll(async () => {
-  local = await createLocalD1('schema/wrangler.toml');
+  local = await createLocalD1('schema/wrangler.toml', 8);
   db = local.db;
   await loadFixture(db);
   for (const t of documented) {

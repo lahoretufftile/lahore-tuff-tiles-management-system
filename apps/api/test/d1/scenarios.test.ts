@@ -1,7 +1,6 @@
 /**
  * Money, balance, stock, audit and long-document checks on the real Stage B schema (LOCAL D1 only).
- * No triggers exist yet: these show what the tables and integer SQL do, not database enforcement
- * of cross-row rules.
+ * Only migrations 0001 to 0008 are applied; trigger rules are tested in rules.test.ts.
  */
 import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import {
@@ -108,7 +107,7 @@ function invoice(key: string, seq: number, lines: number, gross = 10100) {
 }
 
 beforeAll(async () => {
-  local = await createLocalD1('schema/wrangler.toml');
+  local = await createLocalD1('schema/wrangler.toml', 8);
   db = local.db;
   await loadFixture(db);
 });
@@ -343,9 +342,6 @@ describe('stock integrity and audit history', () => {
     expect(await count('sales', `idempotency_key = 'noaudit'`)).toBe(0);
     expect(await count('sale_items', `sale_id = '${id('noaudit')}'`)).toBe(0);
   });
-
-  it.todo('posting creates stock and cash rows and keeps balances equal to them (Stage C trigger)');
-  it.todo('audit_log, ledgers and posted documents refuse edits and deletes (Stage C trigger)');
 });
 
 describe('long documents stay within the query limit, in one batch', () => {

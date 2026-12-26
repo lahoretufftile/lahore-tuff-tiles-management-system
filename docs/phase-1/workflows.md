@@ -38,6 +38,9 @@ stateDiagram-v2
 - "Delivered" is confirmed afterwards on the invoice. Customer pickup can be confirmed at once.
 - An order with some deliveries made stays in its status until all quantity is dispatched; remaining quantity =
   ordered minus quantity on posted invoices. Returns do not reopen an order.
+- **No dispatch above the order (X-128).** Posted invoices for an order line never exceed its ordered quantity;
+  cancelled invoices do not count. To send more, increase the order first. Every product line on an order invoice
+  names its order line. The delivery charge needs none. Extra goods go on a separate invoice.
 
 **Correcting an invoice (X-101).** The original is cancelled with a reason and kept with its history. The
 replacement is a new invoice with a new number, linked to the original (details in section 10).
@@ -81,6 +84,14 @@ flowchart LR
   invoice shows "paid, not yet acknowledged" and is not treated as fully paid (X-15).
 - Bank transfers and deposits go to a Head Office bank account.
 
+### No balance below zero (X-126)
+
+Money going out never exceeds the account balance less its pending cheques. This applies to supplier and expense
+payments, refunds, worker advances, loans given, withdrawals, transfers, and to voiding money received. There is
+no PIN override. A written cheque reserves its amount until it clears, bounces or is voided, so the account named
+on it is fixed. A receipt that has been spent cannot simply be voided; see section 10. Opening balances are
+entered before any payment.
+
 ### Cheques (outgoing only)
 
 Customers do not pay by cheque (X-108): their payments are cash or bank transfer. The business's own cheques pay
@@ -119,6 +130,11 @@ return credit, applied first to the unpaid part of the same invoice.
 - The original invoice is not changed. A line cannot be returned more than it was sold.
 - Credit uses the line's net value after discounts. **Proposed:** the delivery charge is not credited.
 - A replacement is a new invoice linked to the return, paid from the return credit (X-102).
+- An exchange for a different product is a Credit return; the new product is sold on a separate invoice paid from
+  the credit.
+- Replacement goods (X-128) need a return settled as Replacement. Per product, the posted replacement invoices
+  never exceed the returned quantity. They do not count against the order. A return with a posted replacement
+  cannot be cancelled until that invoice is.
 - Return credits are whole rupees and all returns of a line never exceed its net value (X-110).
 
 ## 5. Purchasing
@@ -176,7 +192,11 @@ is still Rs 100,000.
   quantity and is also recorded. Stock leaves once: actual less waste as `production_consume`, waste as
   `production_wastage`.
 - Damaged finished tiles are recorded and not stocked. No curing stage, no second grade.
-- Recipes change by creating a new version.
+- Expected use is recipe quantity x (good + damaged) / batch output, rounded half up to a thousandth (X-127).
+  900 good and 100 damaged tiles count as 1,000.
+- Only an active recipe can be used, and each of its materials has one usage line. Other materials may be added,
+  with expected quantity zero. Differences are reported (`v_production_variance`), not blocked.
+- A recipe lists a material once. After its first batch it is frozen; a change is a new version.
 
 ## 7. Stock
 
@@ -272,8 +292,25 @@ have been Rs 90. The replacement totals Rs 900, adjustment +Rs 20, due Rs 920, s
 and numbered in today's year. The sale then counts in today's reports, not the original month. **Proposed:**
 prices are copied from the original unless they are what is being corrected.
 
-Only these fields of a posted row can change, each once and audited: delivery confirmation, cheque state (with its
-cash account), Head Office acknowledgement, and the void fields. Order status is not a sealed field.
+### Correcting money already spent (X-126)
+
+Applies to customer receipts, supplier refunds, money entries, transfers and advance repayments. When voiding the
+wrong record would take the account below zero, one batch, with a reason:
+
+1. Reverse the allocations of the wrong record.
+2. Enter the correct record first, with its own new number.
+3. Void the wrong record.
+4. Set `replaces_id` on the correct record to the wrong one, once.
+5. Write the audit rows, then allocate the money.
+
+Both records and all their cash rows remain. If the correct amount is lower, or the entry was a duplicate, and the
+money is gone, the correction stays refused until the real source of that money is recorded (a transfer, an owner
+deposit or another receipt) or a wrong outgoing entry is voided first. An entry is never invented to make room.
+Until then the wrong record stays, including any customer credit it gives. A supplier refund or advance repayment
+that used the whole amount cannot be entered first, so it also needs that funding before it is voided.
+
+Only these fields of a posted row can change, each once and audited: delivery confirmation, cheque state, Head
+Office acknowledgement, the void fields, and the correction link of step 4. Order status is not a sealed field.
 
 ## 11. Numbers and dates
 

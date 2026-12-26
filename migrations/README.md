@@ -13,9 +13,37 @@ The approved 61-table schema (see [`docs/phase-1/tables.md`](../docs/phase-1/tab
 | 0007 | Expenses, worker advances, loans, money, transfers | 8      |
 | 0008 | Stock movements, stock balances, cash ledger       | 3      |
 
-These files hold tables, constraints and indexes only. **Triggers are not written yet** (Stage C), so
-cross-row rules, ledger rows, cached balances and protection against edits are **not enforced**. Do not
-apply them to a database that holds real data.
+0001 to 0008 hold tables, constraints and indexes. Stage C adds the triggers:
+
+| File | Contents                                                                        |
+| ---- | ------------------------------------------------------------------------------- |
+| 0009 | No delete or overwrite, frozen posted rows, numbering, approvals, account rules |
+| 0010 | Invoices, customer payments and refunds, returns, invoice corrections           |
+| 0011 | Purchases, receipts, supplier payments, credit notes and supplier refunds       |
+| 0012 | Stock ledger, balances, average cost, production, adjustments                   |
+| 0013 | Expenses, worker advances, loans, money entries, transfers                      |
+| 0014 | Cash and bank ledger rows must match their source                               |
+
+A refused rule aborts the whole batch with a short code such as `over_return`.
+
+## Not enforced by the database
+
+The application (Stage D onwards) still has to enforce these:
+
+- which actions need the owner's PIN, and who may edit or void what (the database only stops an approval
+  being reused or used for another record, and requires one for stock adjustments);
+- price priority, spreading an order's discount, and supplier credit limits;
+- that an audit row is written, with a reason where one is required;
+- cancelling an invoice that has a return must post its replacement in the same batch (the database only
+  checks that the replacement exists);
+- the four cash accounts for HO, JC, PH and PL must be created at setup (no data is seeded), with opening
+  balances entered before any payment;
+- the correction of spent money (workflows section 10) must be one batch with its audit rows;
+- replacement goods must be invoiced as a replacement, and order goods against their order. The database cannot
+  tell that an unlinked invoice was meant to be either.
+
+The database enforces the cash balance (`insufficient_funds`), recipe and dispatch rules (X-126 to X-128).
+`v_production_variance` lists expected and actual material use.
 
 No hosted database exists. Tests apply them to a local emulator with `npm run test:db`.
 
